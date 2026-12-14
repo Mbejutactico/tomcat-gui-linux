@@ -1,0 +1,177 @@
+# Tomcat Control
+
+**[Español](#español) · [English](#english)**
+
+> Proyecto **no oficial**. No está afiliado, respaldado ni patrocinado por la Apache Software Foundation.
+> *Apache Tomcat*, *Tomcat* y el logo del gato son marcas registradas de la Apache Software Foundation.
+>
+> **Unofficial** project, not affiliated with, endorsed or sponsored by the Apache Software Foundation.
+> *Apache Tomcat*, *Tomcat* and the cat logo are trademarks of the Apache Software Foundation.
+
+<!-- Agrega capturas en la carpeta screenshots/ y descomenta:
+![Tomcat Control](screenshots/main.png)
+-->
+
+---
+
+## Español
+
+Pequeña app para Linux que te deja **ver si Apache Tomcat está activo, iniciarlo y detenerlo** desde el menú de aplicaciones, sin abrir la terminal.
+
+### Funciones
+
+- Estado de un vistazo: 🟢 activo · 🔴 detenido · 🟡 activo pero iniciado fuera de la app (con `startup.sh`)
+- Iniciar, detener y reiniciar, con aviso cuando Tomcat ya responde
+- Abrir tu Tomcat en el navegador o abrir su carpeta
+- Ver los logs
+- Activar o desactivar el inicio automático al iniciar sesión
+- **Varias versiones a la vez** (por ejemplo Tomcat 9 y Tomcat 11), cada una con su estado y puerto
+- Avisa si el puerto ya está ocupado por otro Tomcat
+- También se usa desde la terminal
+- Funciona con tu usuario: **no necesita root** (usa servicios de usuario de systemd)
+
+### Requisitos
+
+- Linux con **systemd** (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
+- **Apache Tomcat** descargado de [tomcat.apache.org](https://tomcat.apache.org) (versiones 9, 10 u 11) en una carpeta donde tu usuario pueda escribir
+- **Java** instalado (Tomcat 9: Java 8+ · Tomcat 10: Java 11+ · Tomcat 11: Java 17+)
+- `zenity` y `rsvg-convert`: el instalador los instala solo con `pacman`, `apt`, `dnf` o `zypper`
+
+### Instalación
+
+```bash
+git clone https://github.com/Mbejutactico/tomcat-gui-linux.git
+cd tomcat-gui-linux
+bash install.sh
+```
+
+El instalador busca Tomcat en tu carpeta personal, `/opt` y `/usr/local`. Si lo tienes en otro lugar, pásale la ruta:
+
+```bash
+bash install.sh ~/servidores/apache-tomcat-11.0.29
+```
+
+Para agregar otra versión más adelante, ejecuta `install.sh` otra vez con la nueva ruta; las anteriores se mantienen.
+
+> Si tu terminal usa **fish**, ejecuta los scripts igual con `bash install.sh`.
+
+### Uso
+
+Busca **Tomcat Control** en el menú de aplicaciones. Si registraste varias versiones, primero eliges cuál manejar.
+
+Desde la terminal:
+
+```bash
+tomcat-control list                 # todas las instalaciones y su estado
+tomcat-control status
+tomcat-control start
+tomcat-control stop
+tomcat-control restart
+tomcat-control logs
+tomcat-control enable | disable     # inicio automático al iniciar sesión
+```
+
+Con varias instalaciones, indica cuál usando su versión como ID: `tomcat-control 11.0.29 start`.
+
+### Varias versiones al mismo tiempo
+
+Todas las versiones de Tomcat usan por defecto el puerto **8080** (y el **8005** para apagarse), así que dos no pueden estar activas a la vez. Para usarlas juntas, cambia los puertos de una:
+
+```bash
+sed -i 's/port="8080"/port="8081"/; s/port="8005"/port="8006"/' ~/apache-tomcat-11.0.29/conf/server.xml
+```
+
+### Desinstalación
+
+```bash
+bash uninstall.sh                         # quita Tomcat Control por completo
+bash uninstall.sh ~/apache-tomcat-9.0.122 # deja de gestionar solo esa instalación
+```
+
+**Nunca se borra Tomcat ni tus aplicaciones**, solo los archivos de Tomcat Control.
+
+### Problemas frecuentes
+
+| Problema | Solución |
+|---|---|
+| "Tomcat no respondió en el puerto…" | Revisa **Ver logs**. Lo más común es que falte Java o que no sea la versión correcta. |
+| "No tienes permiso de escritura…" | Tomcat está en una carpeta del sistema: `sudo chown -R $USER: /ruta/a/tomcat` |
+| `tomcat-control: command not found` | Agrega `~/.local/bin` a tu PATH (bash/zsh: `export PATH="$HOME/.local/bin:$PATH"` · fish: `fish_add_path ~/.local/bin`) |
+| No aparece en el menú | Cierra sesión y vuelve a entrar |
+| Aparece un ícono genérico | Tu Tomcat no tiene `webapps/ROOT/tomcat.svg` o falta `rsvg-convert`; reinstala después de instalarlo |
+
+### Archivos que instala
+
+| Archivo | Para qué |
+|---|---|
+| `~/.local/bin/tomcat-control` | La app |
+| `~/.config/systemd/user/tomcat-control-<versión>.service` | Un servicio por cada Tomcat |
+| `~/.config/tomcat-control/instances.conf` | Lista de instalaciones registradas |
+| `~/.local/share/applications/tomcat-control.desktop` | Acceso en el menú |
+| `~/.local/share/icons/hicolor/256x256/apps/tomcat-control.png` | Ícono, generado desde tu propio Tomcat |
+
+El logo no se incluye en este repositorio: el instalador lo toma de tu instalación de Tomcat.
+
+---
+
+## English
+
+A small Linux app to **check whether Apache Tomcat is running, start it and stop it** from your application menu, without opening a terminal.
+
+### Features
+
+- Status at a glance: 🟢 running · 🔴 stopped · 🟡 running but started outside the app (with `startup.sh`)
+- Start, stop and restart, with a notice once Tomcat is actually responding
+- Open Tomcat in your browser or open its folder
+- View logs
+- Toggle autostart on login
+- **Several versions side by side** (e.g. Tomcat 9 and Tomcat 11), each with its own status and port
+- Warns if the port is already taken by another Tomcat
+- Command-line mode too
+- Runs as your user: **no root needed** (uses systemd user services)
+
+> The interface is in Spanish.
+
+### Requirements
+
+- Linux with **systemd** (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
+- **Apache Tomcat** downloaded from [tomcat.apache.org](https://tomcat.apache.org) (9, 10 or 11) in a folder your user can write to
+- **Java** (Tomcat 9: Java 8+ · Tomcat 10: Java 11+ · Tomcat 11: Java 17+)
+- `zenity` and `rsvg-convert`: installed automatically via `pacman`, `apt`, `dnf` or `zypper`
+
+### Install
+
+```bash
+git clone https://github.com/Mbejutactico/tomcat-gui-linux.git
+cd tomcat-gui-linux
+bash install.sh                      # auto-detects Tomcat in ~, /opt and /usr/local
+bash install.sh /path/to/tomcat      # or point it to a specific install
+```
+
+Run `install.sh` again with another path to register more versions.
+
+### Usage
+
+Open **Tomcat Control** from your app menu, or use the terminal:
+
+```bash
+tomcat-control list
+tomcat-control [ID] start|stop|restart|status|logs|enable|disable
+```
+
+The ID is the Tomcat version (e.g. `11.0.29`) and is only needed when several installs are registered.
+
+### Uninstall
+
+```bash
+bash uninstall.sh                    # remove Tomcat Control completely
+bash uninstall.sh /path/to/tomcat    # stop managing a single install
+```
+
+Your Tomcat installations and apps are never deleted.
+
+---
+
+## Licencia / License
+
+[MIT](LICENSE)
