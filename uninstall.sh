@@ -46,7 +46,9 @@ fi
 
 systemctl --user daemon-reload
 
+pkill -f "tomcat-control/tomcat_control.py" 2>/dev/null   # cierra la app si está en la bandeja
 rm -f  "$HOME/.local/bin/tomcat-control"
+rm -rf "$HOME/.local/share/tomcat-control"
 rm -f  "$HOME/.local/share/applications/tomcat-control.desktop"
 rm -f  "$HOME/.local/share/icons/hicolor/256x256/apps/tomcat-control.png"
 rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/tomcat-control.svg"

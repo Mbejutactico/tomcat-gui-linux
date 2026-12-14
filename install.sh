@@ -15,6 +15,7 @@ CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tomcat-control"
 CONF="$CONF_DIR/instances.conf"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 BIN_DIR="$HOME/.local/bin"
+DATA_DIR="$HOME/.local/share/tomcat-control"
 APP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
 
@@ -23,33 +24,48 @@ aviso() { printf '\033[1;33mAVISO:\033[0m %s\n' "$*"; }
 error() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] && error "No ejecutes el instalador con sudo; se instala para tu usuario."
-[[ -f "$REPO_DIR/tomcat-control" ]] || error "No encuentro el archivo tomcat-control junto a install.sh."
+[[ -f "$REPO_DIR/tomcat_control.py" ]] || error "No encuentro tomcat_control.py junto a install.sh."
+command -v python3 >/dev/null || error "Falta python3."
 systemctl --user show-environment >/dev/null 2>&1 \
   || error "Tu sistema no tiene systemd de usuario disponible; Tomcat Control lo necesita."
 
 # ------------------------------------------------------------ dependencias
-instalar_paquete() {   # $1 = nombre "lógico": zenity | rsvg
-  local pkg
+instalar_paquete() {   # $1 = nombre "lógico": qt | rsvg
   if   command -v pacman  >/dev/null; then
-    case "$1" in zenity) pkg=zenity ;; rsvg) pkg=librsvg ;; esac
-    sudo pacman -S --needed --noconfirm "$pkg"
+    case "$1" in qt) sudo pacman -S --needed --noconfirm pyside6 ;; rsvg) sudo pacman -S --needed --noconfirm librsvg ;; esac
   elif command -v apt-get >/dev/null; then
-    case "$1" in zenity) pkg=zenity ;; rsvg) pkg=librsvg2-bin ;; esac
-    sudo apt-get install -y "$pkg"
+    case "$1" in
+      qt) sudo apt-get install -y python3-pyside6.qtwidgets python3-pyside6.qtgui python3-pyside6.qtcore \
+                                  python3-pyside6.qtnetwork ;;
+      rsvg) sudo apt-get install -y librsvg2-bin ;;
+    esac
   elif command -v dnf     >/dev/null; then
-    case "$1" in zenity) pkg=zenity ;; rsvg) pkg=librsvg2-tools ;; esac
-    sudo dnf install -y "$pkg"
+    case "$1" in qt) sudo dnf install -y python3-pyside6 ;; rsvg) sudo dnf install -y librsvg2-tools ;; esac
   elif command -v zypper  >/dev/null; then
-    case "$1" in zenity) pkg=zenity ;; rsvg) pkg=rsvg-convert ;; esac
-    sudo zypper --non-interactive install "$pkg"
+    case "$1" in qt) sudo zypper --non-interactive install python3-pyside6 ;;
+                 rsvg) sudo zypper --non-interactive install rsvg-convert ;; esac
   else
     return 1
   fi
 }
 
-if ! command -v zenity >/dev/null; then
-  info "Instalando zenity (ventanas de la app)..."
-  instalar_paquete zenity || error "No pude instalar zenity. Instálalo a mano y vuelve a ejecutar."
+qt_ok() { python3 -c "import PySide6.QtWidgets, PySide6.QtNetwork" 2>/dev/null; }
+
+if ! qt_ok; then
+  info "Instalando PySide6 (la interfaz de la app)..."
+  instalar_paquete qt || true
+fi
+PYTHON="python3"
+if qt_ok && [[ -d "$DATA_DIR/venv" ]]; then
+  rm -rf "$DATA_DIR/venv"                     # ya no hace falta el entorno aparte
+fi
+if ! qt_ok; then
+  aviso "Tu distribución no trae PySide6; lo instalo en un entorno aparte (unos 85 MB, puede tardar)."
+  mkdir -p "$DATA_DIR"
+  python3 -m venv "$DATA_DIR/venv" || error "No pude crear el entorno de Python (instala python3-venv)."
+  "$DATA_DIR/venv/bin/pip" install --upgrade pip >/dev/null
+  "$DATA_DIR/venv/bin/pip" install PySide6-Essentials || error "No pude instalar PySide6."
+  PYTHON="$DATA_DIR/venv/bin/python"
 fi
 if ! command -v rsvg-convert >/dev/null; then
   info "Instalando rsvg-convert (para el ícono)..."
@@ -81,7 +97,8 @@ else
   if [[ ${#CANDIDATOS[@]} -gt 1 ]]; then
     echo "Encontré estas instalaciones:"
     for i in "${!CANDIDATOS[@]}"; do echo "  $((i+1))) ${CANDIDATOS[$i]}"; done
-    read -rp "¿Cuáles registro? (números separados por espacio, Enter = todas): " resp
+    read -rp "¿Cuáles registro? (números separados por espacio, Enter = todas): " resp || resp=""
+    [[ -t 0 ]] || echo
     if [[ -n "$resp" ]]; then
       elegidos=()
       for n in $resp; do
@@ -159,7 +176,13 @@ done
 systemctl --user daemon-reload
 
 # ---------------------------------------------------- app, menú e ícono
-install -m 755 "$REPO_DIR/tomcat-control" "$BIN_DIR/tomcat-control"
+mkdir -p "$DATA_DIR"
+install -m 644 "$REPO_DIR/tomcat_control.py" "$DATA_DIR/tomcat_control.py"
+cat > "$BIN_DIR/tomcat-control" <<EOF
+#!/bin/sh
+exec "$PYTHON" "$DATA_DIR/tomcat_control.py" "\$@"
+EOF
+chmod +x "$BIN_DIR/tomcat-control"
 
 ICONO_SVG=""
 while IFS=$'\t' read -r _id _dir; do
@@ -169,7 +192,7 @@ done < "$CONF"
 ICONO_MENU="network-server"
 if [[ -n "$ICONO_SVG" ]] && command -v rsvg-convert >/dev/null; then
   mkdir -p "$ICON_DIR"
-  # PNG: los diálogos de zenity 4 (GTK4) no dibujan bien este SVG
+  # PNG: algunos menús y bandejas GTK no dibujan bien este SVG
   rsvg-convert -w 256 -h 256 --keep-aspect-ratio "$ICONO_SVG" -o "$ICON_DIR/tomcat-control.png"
   rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/tomcat-control.svg"
   ICONO_MENU="tomcat-control"
@@ -207,6 +230,7 @@ restaurar() {   # $1 = carpeta, $2 = acción (start|enable)
 echo
 info "Listo."
 echo "    App:      busca \"Tomcat Control\" en el menú de aplicaciones"
+echo "    Al cerrarla con Tomcat activo, queda junto al reloj (bandeja del sistema)"
 echo "    Terminal: tomcat-control [ID] start | stop | restart | status | logs"
 echo "              tomcat-control list"
 case ":$PATH:" in

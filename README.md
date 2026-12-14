@@ -8,9 +8,14 @@
 > **Unofficial** project, not affiliated with, endorsed or sponsored by the Apache Software Foundation.
 > *Apache Tomcat*, *Tomcat* and the cat logo are trademarks of the Apache Software Foundation.
 
-<!-- Agrega capturas en la carpeta screenshots/ y descomenta:
-![Tomcat Control](screenshots/main.png)
--->
+<p align="center">
+  <img src="screenshots/ventana.png" alt="Ventana principal de Tomcat Control" width="420">
+  &nbsp;&nbsp;
+  <img src="screenshots/bandeja.png" alt="Ventanita de la bandeja del sistema" width="360">
+</p>
+<p align="center">
+  <sub>Ventana principal · Main window &nbsp;—&nbsp; Ventanita junto al reloj (bandeja del sistema) · Tray panel next to the clock</sub>
+</p>
 
 ---
 
@@ -20,10 +25,14 @@ Pequeña app para Linux que te deja **ver si Apache Tomcat está activo, iniciar
 
 ### Funciones
 
-- Estado de un vistazo: 🟢 activo · 🔴 detenido · 🟡 activo pero iniciado fuera de la app (con `startup.sh`)
-- Iniciar, detener y reiniciar, con aviso cuando Tomcat ya responde
+- Ventana compacta con el estado de un vistazo: activo, detenido, iniciando, o activo pero iniciado fuera de la app (con `startup.sh`)
+- **Datos en vivo**: memoria y CPU que usa Tomcat, tiempo encendido, aplicaciones desplegadas y versión de Java
+- Iniciar, detener y reiniciar con un botón, con aviso cuando Tomcat ya responde
+- **Sigue junto al reloj** (bandeja del sistema) si cierras la ventana con Tomcat activo; con un clic se abre un panel con un interruptor por cada Tomcat
+- Avisa si Tomcat se detiene solo (por ejemplo, si falla al iniciar)
 - Abrir tu Tomcat en el navegador o abrir su carpeta
-- Ver los logs
+- Registro (logs) que se actualiza solo
+- Tema claro u oscuro según tu escritorio
 - Activar o desactivar el inicio automático al iniciar sesión
 - **Varias versiones a la vez** (por ejemplo Tomcat 9 y Tomcat 11), cada una con su estado y puerto
 - Avisa si el puerto ya está ocupado por otro Tomcat
@@ -35,7 +44,7 @@ Pequeña app para Linux que te deja **ver si Apache Tomcat está activo, iniciar
 - Linux con **systemd** (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
 - **Apache Tomcat** descargado de [tomcat.apache.org](https://tomcat.apache.org) (versiones 9, 10 u 11) en una carpeta donde tu usuario pueda escribir
 - **Java** instalado (Tomcat 9: Java 8+ · Tomcat 10: Java 11+ · Tomcat 11: Java 17+)
-- `zenity` y `rsvg-convert`: el instalador los instala solo con `pacman`, `apt`, `dnf` o `zypper`
+- Python 3 y **PySide6** (Qt 6), y `rsvg-convert` para el ícono: el instalador los instala solo con `pacman`, `apt`, `dnf` o `zypper`
 
 ### Instalación
 
@@ -104,7 +113,8 @@ bash uninstall.sh ~/apache-tomcat-9.0.122 # deja de gestionar solo esa instalaci
 
 | Archivo | Para qué |
 |---|---|
-| `~/.local/bin/tomcat-control` | La app |
+| `~/.local/bin/tomcat-control` | Lanzador de la app (ventana y comandos de terminal) |
+| `~/.local/share/tomcat-control/tomcat_control.py` | La app |
 | `~/.config/systemd/user/tomcat-control-<versión>.service` | Un servicio por cada Tomcat |
 | `~/.config/tomcat-control/instances.conf` | Lista de instalaciones registradas |
 | `~/.local/share/applications/tomcat-control.desktop` | Acceso en el menú |
@@ -120,10 +130,14 @@ A small Linux app to **check whether Apache Tomcat is running, start it and stop
 
 ### Features
 
-- Status at a glance: 🟢 running · 🔴 stopped · 🟡 running but started outside the app (with `startup.sh`)
-- Start, stop and restart, with a notice once Tomcat is actually responding
+- Compact window with status at a glance: running, stopped, starting, or running but started outside the app (with `startup.sh`)
+- **Live data**: Tomcat's memory and CPU use, uptime, deployed apps and Java version
+- One-click start, stop and restart, with a notice once Tomcat is actually responding
+- **Stays in the system tray** if you close the window while Tomcat is running; one click opens a panel with a switch per Tomcat
+- Notifies you if Tomcat stops on its own (e.g. a failed start)
 - Open Tomcat in your browser or open its folder
-- View logs
+- Auto-refreshing log viewer
+- Light or dark theme following your desktop
 - Toggle autostart on login
 - **Several versions side by side** (e.g. Tomcat 9 and Tomcat 11), each with its own status and port
 - Warns if the port is already taken by another Tomcat
@@ -137,7 +151,7 @@ A small Linux app to **check whether Apache Tomcat is running, start it and stop
 - Linux with **systemd** (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
 - **Apache Tomcat** downloaded from [tomcat.apache.org](https://tomcat.apache.org) (9, 10 or 11) in a folder your user can write to
 - **Java** (Tomcat 9: Java 8+ · Tomcat 10: Java 11+ · Tomcat 11: Java 17+)
-- `zenity` and `rsvg-convert`: installed automatically via `pacman`, `apt`, `dnf` or `zypper`
+- Python 3 and **PySide6** (Qt 6), plus `rsvg-convert` for the icon: installed automatically via `pacman`, `apt`, `dnf` or `zypper`
 
 ### Install
 
