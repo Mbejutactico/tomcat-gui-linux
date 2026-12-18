@@ -1,0 +1,83 @@
+# Pruebas automáticas en cada cambio a main y en cada pull request.
+# Dos entornos, como los usa la gente: Python con PySide6 de pip (venv, como hace install.sh cuando la
+# distro no lo trae) y Python del sistema con los paquetes de la distro (Arch, como CachyOS).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  venv:
+    name: venv (pip) · Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dependencias
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          python -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -q PySide6-Essentials pytest pyflakes pyyaml
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Sintaxis y errores comunes (Python)
+        run: |
+          python -m py_compile tomcat_control.py tests/*.py
+          python -m pyflakes tomcat_control.py tests/*.py
+
+      - name: Scripts de shell (bash -n y shellcheck)
+        run: |
+          for f in install.sh uninstall.sh tests/smoke.sh; do bash -n "$f"; done
+          shellcheck -S warning install.sh uninstall.sh tests/smoke.sh
+
+      - name: Plantillas de issues
+        run: |
+          python - <<'PY'
+          import glob, yaml
+          for f in sorted(glob.glob(".github/**/*.yml", recursive=True)):
+              yaml.safe_load(open(f)); print("OK", f)
+          PY
+
+      - name: Pruebas de funciones (pytest)
+        run: python -m pytest -v tests/
+
+      - name: Arranque sin pantalla
+        run: tests/smoke.sh python tomcat_control.py
+
+  sistema:
+    name: Python del sistema · Arch Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
+    steps:
+      - name: Paquetes de la distro
+        run: pacman -Syu --noconfirm --needed pyside6 python-pytest iproute2 procps-ng
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pruebas de funciones (pytest)
+        run: python -m pytest -v tests/
+
+      - name: Arranque sin pantalla
+        run: tests/smoke.sh python tomcat_control.py

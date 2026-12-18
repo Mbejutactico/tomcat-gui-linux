@@ -1,0 +1,37 @@
+name: "✨ Mejora · Feature request"
+description: "Propón una función o mejora para Tomcat Control · Suggest a feature or improvement"
+title: "[Mejora] "
+labels: ["mejora", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Revisa los [pedidos existentes](https://github.com/Mbejutactico/tomcat-gui-linux/issues?q=is%3Aissue+label%3Amejora) antes de abrir otro. · Check the [existing requests](https://github.com/Mbejutactico/tomcat-gui-linux/issues?q=is%3Aissue+label%3Amejora) first.
+  - type: textarea
+    id: que
+    attributes:
+      label: "¿Qué te gustaría agregar o mejorar? · What would you like to add or improve?"
+    validations:
+      required: true
+  - type: textarea
+    id: para
+    attributes:
+      label: "¿Qué problema resolvería? · What problem would it solve?"
+      description: "Cuenta qué es difícil o qué falta hoy. Los ejemplos ayudan. · Explain what's hard or missing today. Examples help."
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Área · Area"
+      multiple: true
+      options:
+        - "Ventana / bandeja · Window / tray"
+        - "Manejo de Tomcat (iniciar, detener, varias versiones) · Managing Tomcat"
+        - "Datos en vivo / logs · Live data / logs"
+        - "Modo terminal · Command line"
+        - "Instalación · Installation"
+        - "Idiomas · Languages"
+        - "Documentación · Documentation"
+        - "Otro · Other"

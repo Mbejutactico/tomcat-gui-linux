@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Tomcat Control 2.0 — ver el estado, iniciar y detener Apache Tomcat en Linux.
+Tomcat Control — ver el estado, iniciar y detener Apache Tomcat en Linux.
 Proyecto no oficial, sin relación con la Apache Software Foundation.
 https://github.com/Mbejutactico/tomcat-gui-linux
 
 Uso en terminal:
   tomcat-control                         abre la ventana
   tomcat-control --tray                  arranca directo en la bandeja
+  tomcat-control --version               muestra la versión
   tomcat-control list                    lista las instalaciones registradas
   tomcat-control [ID] start|stop|restart|status|logs|enable|disable
 """
@@ -19,7 +20,7 @@ import time
 NCPU = os.cpu_count() or 1
 
 APP_NAME = "Tomcat Control"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 APP_URL = "https://github.com/Mbejutactico/tomcat-gui-linux"
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
                     "tomcat-control", "instances.conf")
@@ -203,6 +204,17 @@ def java_version():
     if not m:
         return ""
     return m.group(2) if m.group(1) == "1" else m.group(1)      # "1.8" -> 8
+
+
+def cpu_percent(cpu_before, cpu_now, seconds, ncpu=NCPU):
+    """% del procesador completo (como el monitor del sistema), no por núcleo: entre 0 y 100."""
+    if seconds <= 0:
+        return 0.0
+    return min(100.0, max(0.0, (cpu_now - cpu_before) / seconds * 100 / max(1, ncpu)))
+
+
+def cpu_text(pct):
+    return f"{pct:.1f} %".replace(".", ",")
 
 
 def human_time(sec):
@@ -810,10 +822,7 @@ def gui():
                     prev = self.cpu_prev.get(inst["id"])
                     mono = time.monotonic()
                     if prev and prev[0] == st["pid"] and mono > prev[2]:
-                        # % del procesador completo (como el monitor del sistema), no por núcleo
-                        pct = max(0.0, (info["cpu_s"] - prev[1]) / (mono - prev[2]) * 100 / NCPU)
-                        pct = min(pct, 100.0)
-                        cpu = f"{pct:.1f} %".replace(".", ",")
+                        cpu = cpu_text(cpu_percent(prev[1], info["cpu_s"], mono - prev[2]))
                     self.cpu_prev[inst["id"]] = (st["pid"], info["cpu_s"], mono)
                 self.live[inst["id"]] = (info, cpu)
             self.refresh_ui()
@@ -976,6 +985,9 @@ def gui():
 
 
 def main():
+    if "--version" in sys.argv[1:]:
+        print(f"{APP_NAME} {APP_VERSION}")
+        sys.exit(0)
     args = [a for a in sys.argv[1:] if a != "--tray"]
     if args:
         sys.exit(cli(args))

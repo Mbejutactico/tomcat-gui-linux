@@ -1,0 +1,70 @@
+name: "🐱 Tomcat no inicia · Tomcat won't start"
+description: "Tomcat no arranca, se detiene solo o no responde en el puerto · Tomcat doesn't start, stops on its own or doesn't answer on its port"
+title: "[Tomcat] "
+labels: ["tomcat", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de abrirlo, revisa los [problemas frecuentes](https://github.com/Mbejutactico/tomcat-gui-linux#problemas-frecuentes). La causa más común es **Java**: Tomcat 9 necesita Java 8+, Tomcat 10 Java 11+ y Tomcat 11 Java 17+.
+        Before opening, check the [troubleshooting table](https://github.com/Mbejutactico/tomcat-gui-linux#problemas-frecuentes). The most common cause is **Java**: Tomcat 9 needs Java 8+, Tomcat 10 Java 11+ and Tomcat 11 Java 17+.
+
+  - type: checkboxes
+    id: revisado
+    attributes:
+      label: "Ya revisé · I already checked"
+      options:
+        - label: "Que Java está instalado y es la versión que pide mi Tomcat · Java is installed and matches my Tomcat"
+          required: true
+        - label: "Que mi usuario puede escribir en la carpeta de Tomcat · My user can write to the Tomcat folder"
+          required: true
+        - label: "Que no hay otro programa u otro Tomcat en el mismo puerto · Nothing else uses the same port"
+
+  - type: textarea
+    id: datos
+    attributes:
+      label: "Datos del sistema · System info"
+      description: |
+        Pega la salida de · Paste the output of:
+        ```
+        bash -c 'tomcat-control --version; tomcat-control list; java -version 2>&1 | head -1; grep PRETTY_NAME /etc/os-release; systemctl --user --version | head -1'
+        ```
+      render: text
+    validations:
+      required: true
+
+  - type: dropdown
+    id: como
+    attributes:
+      label: "¿Qué pasa? · What happens?"
+      options:
+        - "No arranca (queda en DETENIDO o FALLÓ) · Doesn't start (STOPPED or FAILED)"
+        - "Queda en INICIANDO y nunca responde · Stuck on STARTING"
+        - "Arranca y se detiene solo · Starts and then stops"
+        - "Dice que el puerto está ocupado · Says the port is in use"
+        - "Funciona por terminal (startup.sh) pero no desde la app · Works with startup.sh but not from the app"
+        - "Otro · Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Logs"
+      description: |
+        Pega la salida de `tomcat-control ID logs` (ID = la versión que muestra `tomcat-control list`). Puedes borrar datos privados.
+        Paste the output of `tomcat-control ID logs` (ID = the version shown by `tomcat-control list`). Feel free to remove private data.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: puertos
+    attributes:
+      label: "Puertos de server.xml (opcional) · server.xml ports (optional)"
+      description: |
+        ```
+        grep -n 'port=' /ruta/a/tomcat/conf/server.xml
+        ```
+      render: text

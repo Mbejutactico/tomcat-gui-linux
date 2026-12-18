@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "📖 Problemas frecuentes · Troubleshooting"
+    url: https://github.com/Mbejutactico/tomcat-gui-linux#problemas-frecuentes
+    about: "Muchos problemas ya tienen solución en el README · Many problems are already solved in the README"

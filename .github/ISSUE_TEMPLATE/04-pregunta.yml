@@ -1,0 +1,18 @@
+name: "❓ Pregunta · Question"
+description: "Dudas sobre instalación o uso · Questions about installing or using it"
+title: "[Pregunta] "
+labels: ["pregunta"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Los [problemas frecuentes](https://github.com/Mbejutactico/tomcat-gui-linux#problemas-frecuentes) responden muchas dudas. Si algo **no funciona**, usa **Fallo** o **Tomcat no inicia**.
+        The [troubleshooting table](https://github.com/Mbejutactico/tomcat-gui-linux#problemas-frecuentes) answers many questions. If something **is broken**, use **Fallo** or **Tomcat no inicia**.
+  - type: textarea
+    id: pregunta
+    attributes:
+      label: "¿Con qué necesitas ayuda? · What do you need help with?"
+      description: "Cuenta qué quieres hacer y qué no queda claro. · Explain what you want to do and what's unclear."
+    validations:
+      required: true

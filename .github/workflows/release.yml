@@ -1,0 +1,155 @@
+# Crea el release automáticamente al subir una etiqueta vX.Y.Z.
+# Se arma acá, en GitHub, desde el código de main: nada sale de una PC personal.
+# Cada archivo lleva su SHA-256 y una atestación firmada que prueba de qué commit y de qué flujo salió.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  armar:
+    name: Armar y probar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verificar que la etiqueta salga de main y coincida con la versión
+        id: check
+        env:
+          TAG: ${{ github.ref_name }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BRANCH"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$BRANCH"; then
+            echo "::error::La etiqueta $TAG apunta a un commit que no está en $BRANCH. Solo se publica desde $BRANCH."
+            exit 1
+          fi
+          version="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' tomcat_control.py)"
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::La etiqueta es $TAG pero tomcat_control.py dice APP_VERSION = \"$version\". Tienen que coincidir."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Commit $GITHUB_SHA está en $BRANCH y es la versión $version"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Probar antes de publicar
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          python -m pip install --disable-pip-version-check -q PySide6-Essentials pytest
+          python -m pytest -q tests/
+          tests/smoke.sh python tomcat_control.py
+
+      - name: Armar el paquete
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="tomcat-control-$VERSION/" -o "dist/tomcat-control-$VERSION.tar.gz" "$GITHUB_SHA"
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publicar:
+    name: Firmar y publicar
+    needs: armar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write         # crear el release
+      id-token: write         # firma de la atestación (Sigstore)
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Comprobar hashes
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+
+      - name: Atestación de origen (firmada)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Notas del release
+        env:
+          VERSION: ${{ needs.armar.outputs.version }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          notes=/tmp/notes.md
+          if [[ -f "docs/releases/v$VERSION.md" ]]; then
+            cat "docs/releases/v$VERSION.md" > "$notes"
+          else
+            echo "Tomcat Control $VERSION" > "$notes"
+          fi
+          {
+            echo
+            echo "---"
+            echo
+            echo "## Instalar / Install"
+            echo
+            echo '```bash'
+            echo "tar xzf tomcat-control-$VERSION.tar.gz"
+            echo "cd tomcat-control-$VERSION"
+            echo "bash install.sh"
+            echo '```'
+            echo
+            echo "## Verificar / Verify"
+            echo
+            echo "Armado por GitHub Actions desde el commit [\`${GITHUB_SHA:0:7}\`](https://github.com/$REPO/commit/$GITHUB_SHA) de \`$BRANCH\` ([ver la ejecución](https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID))."
+            echo
+            echo '```bash'
+            echo "sha256sum -c SHA256SUMS"
+            echo "gh attestation verify tomcat-control-$VERSION.tar.gz --repo $REPO"
+            echo '```'
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$notes"
+          cat "$notes"
+
+      - name: Crear el release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.armar.outputs.version }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+             --title "Tomcat Control $VERSION" --notes-file /tmp/notes.md

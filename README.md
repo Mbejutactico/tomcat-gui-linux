@@ -1,5 +1,7 @@
 # Tomcat Control
 
+[![CI](https://github.com/Mbejutactico/tomcat-gui-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Mbejutactico/tomcat-gui-linux/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Mbejutactico/tomcat-gui-linux)](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest)
+
 **[Español](#español) · [English](#english)**
 
 > Proyecto **no oficial**. No está afiliado, respaldado ni patrocinado por la Apache Software Foundation.
@@ -64,6 +66,17 @@ Para agregar otra versión más adelante, ejecuta `install.sh` otra vez con la n
 
 > Si tu terminal usa **fish**, ejecuta los scripts igual con `bash install.sh`.
 
+También puedes descargar el paquete `tomcat-control-….tar.gz` de [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest), descomprimirlo y ejecutar `bash install.sh` dentro.
+
+#### Verificar una descarga
+
+Cada release lo arma **GitHub Actions** a partir del código de `main` —nunca se sube un archivo armado en una PC personal— y publica el **SHA-256** y una **atestación firmada** que indica de qué commit salió:
+
+```bash
+sha256sum -c SHA256SUMS
+gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux
+```
+
 ### Uso
 
 Busca **Tomcat Control** en el menú de aplicaciones. Si registraste varias versiones, primero eliges cuál manejar.
@@ -78,6 +91,7 @@ tomcat-control stop
 tomcat-control restart
 tomcat-control logs
 tomcat-control enable | disable     # inicio automático al iniciar sesión
+tomcat-control --version
 ```
 
 Con varias instalaciones, indica cuál usando su versión como ID: `tomcat-control 11.0.29 start`.
@@ -164,6 +178,8 @@ bash install.sh /path/to/tomcat      # or point it to a specific install
 
 Run `install.sh` again with another path to register more versions.
 
+You can also download `tomcat-control-….tar.gz` from [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest). Every release is built by GitHub Actions from `main` and ships SHA-256 hashes plus a signed attestation (`gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux`).
+
 ### Usage
 
 Open **Tomcat Control** from your app menu, or use the terminal:
@@ -185,6 +201,12 @@ bash uninstall.sh /path/to/tomcat    # stop managing a single install
 Your Tomcat installations and apps are never deleted.
 
 ---
+
+## Más información / More
+
+- [Ejecutar desde el código y pruebas](docs/BUILDING.md)
+- [Cómo se publica una versión](docs/RELEASING.md)
+- [Reportar un problema](https://github.com/Mbejutactico/tomcat-gui-linux/issues/new/choose)
 
 ## Licencia / License
 
