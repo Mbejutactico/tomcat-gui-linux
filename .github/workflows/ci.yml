@@ -1,11 +1,11 @@
-# Pruebas automáticas en cada cambio a main y en cada pull request.
+# Pruebas automáticas en cada cambio a master y en cada pull request.
 # Dos entornos, como los usa la gente: Python con PySide6 de pip (venv, como hace install.sh cuando la
 # distro no lo trae) y Python del sistema con los paquetes de la distro (Arch, como CachyOS).
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   workflow_dispatch:
 

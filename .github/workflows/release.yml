@@ -1,5 +1,5 @@
 # Crea el release automáticamente al subir una etiqueta vX.Y.Z.
-# Se arma acá, en GitHub, desde el código de main: nada sale de una PC personal.
+# Se arma acá, en GitHub, desde el código de master: nada sale de una PC personal.
 # Cada archivo lleva su SHA-256 y una atestación firmada que prueba de qué commit y de qué flujo salió.
 name: Release
 
@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verificar que la etiqueta salga de main y coincida con la versión
+      - name: Verificar que la etiqueta salga de master y coincida con la versión
         id: check
         env:
           TAG: ${{ github.ref_name }}

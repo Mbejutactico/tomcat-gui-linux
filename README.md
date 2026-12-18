@@ -70,7 +70,7 @@ También puedes descargar el paquete `tomcat-control-….tar.gz` de [Releases](h
 
 #### Verificar una descarga
 
-Cada release lo arma **GitHub Actions** a partir del código de `main` —nunca se sube un archivo armado en una PC personal— y publica el **SHA-256** y una **atestación firmada** que indica de qué commit salió:
+Cada release lo arma **GitHub Actions** a partir del código de `master` —nunca se sube un archivo armado en una PC personal— y publica el **SHA-256** y una **atestación firmada** que indica de qué commit salió:
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -178,7 +178,7 @@ bash install.sh /path/to/tomcat      # or point it to a specific install
 
 Run `install.sh` again with another path to register more versions.
 
-You can also download `tomcat-control-….tar.gz` from [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest). Every release is built by GitHub Actions from `main` and ships SHA-256 hashes plus a signed attestation (`gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux`).
+You can also download `tomcat-control-….tar.gz` from [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest). Every release is built by GitHub Actions from `master` and ships SHA-256 hashes plus a signed attestation (`gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux`).
 
 ### Usage
 
