@@ -20,7 +20,7 @@ import time
 NCPU = os.cpu_count() or 1
 
 APP_NAME = "Tomcat Control"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 APP_URL = "https://github.com/Mbejutactico/tomcat-gui-linux"
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
                     "tomcat-control", "instances.conf")
@@ -328,7 +328,7 @@ def x11_skip_taskbar(wid):
 #  Interfaz gráfica (Qt)
 # ==================================================================================
 def gui():
-    from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl
+    from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
     from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QLinearGradient,
                                QPainter, QPixmap)
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -437,12 +437,33 @@ def gui():
         return b
 
     class Switch(QAbstractButton):
-        """Interruptor moderno (encendido / apagado)."""
-        def __init__(self, parent=None):
+        """Interruptor moderno (encendido / apagado).
+        `changed` se emite solo cuando lo cambia la persona: con el mouse, el teclado o un lector de
+        pantalla (la acción «Toggle» de accesibilidad no emite `clicked`). Los cambios hechos por la
+        app con setChecked() no lo emiten."""
+        changed = Signal(bool)
+
+        def __init__(self, name="", parent=None):
             super().__init__(parent)
             self.setCheckable(True)
             self.setCursor(Qt.PointingHandCursor)
+            self.setFocusPolicy(Qt.StrongFocus)
+            self.setAccessibleName(name)
+            self.setToolTip(name)
             self.busy = False
+            self._quiet = False
+            self.toggled.connect(self._user_toggled)
+
+        def setChecked(self, on):            # llamado desde la app: no es un cambio de la persona
+            self._quiet = True
+            try:
+                super().setChecked(on)
+            finally:
+                self._quiet = False
+
+        def _user_toggled(self, on):
+            if not self._quiet:
+                self.changed.emit(on)
 
         def sizeHint(self):
             return QSize(46, 26)
@@ -459,6 +480,10 @@ def gui():
             p.drawRoundedRect(QRectF(0, 0, 46, 26), 13, 13)
             p.setBrush(QColor("white"))
             p.drawEllipse(QPointF(33 if on else 13, 13), 10, 10)
+            if self.hasFocus():                 # se ve cuál está seleccionado al usar el teclado
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QColor(C["link"]))
+                p.drawRoundedRect(QRectF(0.5, 0.5, 45, 25), 12.5, 12.5)
             p.end()
 
     # --------------------------------------------------------- registro (logs)
@@ -514,6 +539,7 @@ def gui():
             head.addWidget(lbl(APP_NAME, "font-weight:bold;font-size:13px;"), 1)
             gear = QPushButton("⚙")
             gear.setToolTip("Abrir Tomcat Control")
+            gear.setAccessibleName("Abrir la ventana de Tomcat Control")
             gear.setStyleSheet("padding:2px 8px;")
             gear.clicked.connect(lambda: (self.hide(), mainwin.show_window()))
             head.addWidget(gear)
@@ -558,8 +584,8 @@ def gui():
                 sub = lbl("", f"color:{C['dim']};font-size:10px;")
                 t.addWidget(sub)
                 r.addLayout(t, 1)
-                sw = Switch()
-                sw.clicked.connect(lambda on, i=inst: self.main.toggle(i, on))
+                sw = Switch(f"Iniciar o detener Tomcat {inst['id']}")
+                sw.changed.connect(lambda on, i=inst: self.main.toggle(i, on))
                 r.addWidget(sw)
                 self.rows.addWidget(card)
                 self.widgets[inst["id"]] = (d, sub, sw)
@@ -733,19 +759,22 @@ def gui():
             opts.setObjectName("card")
             o = QVBoxLayout(opts)
             o.setContentsMargins(18, 10, 18, 10)
-            self.sw_boot = Switch()
-            self.sw_boot.clicked.connect(lambda on: (set_enabled(self.current(), on), self.refresh_ui()))
-            self.sw_tray = Switch()
+            t_boot = "Iniciar este Tomcat al encender la PC"
+            t_tray = "Al cerrar, seguir en la bandeja si Tomcat está activo"
+            t_warn = "Avisarme si Tomcat se detiene solo"
+            self.sw_boot = Switch(t_boot)
+            self.sw_boot.changed.connect(lambda on: (set_enabled(self.current(), on), self.refresh_ui()))
+            self.sw_tray = Switch(t_tray)
             self.sw_tray.setChecked(self.settings.value("tray", "true") == "true")
-            self.sw_tray.clicked.connect(lambda on: self.settings.setValue("tray", "true" if on else "false"))
-            self.sw_warn = Switch()
+            self.sw_tray.changed.connect(lambda on: self.settings.setValue("tray", "true" if on else "false"))
+            self.sw_warn = Switch(t_warn)
             self.sw_warn.setChecked(self.settings.value("warn", "true") == "true")
-            self.sw_warn.clicked.connect(lambda on: self.settings.setValue("warn", "true" if on else "false"))
-            for text, sw in (("Iniciar este Tomcat al encender la PC", self.sw_boot),
-                             ("Al cerrar, seguir en la bandeja si Tomcat está activo", self.sw_tray),
-                             ("Avisarme si Tomcat se detiene solo", self.sw_warn)):
+            self.sw_warn.changed.connect(lambda on: self.settings.setValue("warn", "true" if on else "false"))
+            for text, sw in ((t_boot, self.sw_boot), (t_tray, self.sw_tray), (t_warn, self.sw_warn)):
                 r = QHBoxLayout()
-                r.addWidget(lbl(text), 1)
+                label = lbl(text)
+                label.setBuddy(sw)
+                r.addWidget(label, 1)
                 r.addWidget(sw)
                 o.addLayout(r)
             v.addWidget(opts)

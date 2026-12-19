@@ -49,20 +49,31 @@ instalar_paquete() {   # $1 = nombre "lógico": qt | rsvg
   fi
 }
 
-qt_ok() { python3 -c "import PySide6.QtWidgets, PySide6.QtNetwork" 2>/dev/null; }
+qt_ok() { "$1" -c "import PySide6.QtWidgets, PySide6.QtNetwork" 2>/dev/null; }
 
-if ! qt_ok; then
+# El lanzador guarda la ruta completa del Python elegido: así funciona igual aunque en una
+# terminal haya un venv, conda o pyenv con otro python3 primero en el PATH.
+elegir_python() {
+  local c
+  for c in /usr/bin/python3 "$(command -v python3 || true)"; do
+    [[ -n "$c" && -x "$c" ]] && qt_ok "$c" && { echo "$c"; return 0; }
+  done
+  return 1
+}
+
+PYTHON="$(elegir_python || true)"
+if [[ -z "$PYTHON" ]]; then
   info "Instalando PySide6 (la interfaz de la app)..."
   instalar_paquete qt || true
+  PYTHON="$(elegir_python || true)"
 fi
-PYTHON="python3"
-if qt_ok && [[ -d "$DATA_DIR/venv" ]]; then
+if [[ -n "$PYTHON" && -d "$DATA_DIR/venv" ]]; then
   rm -rf "$DATA_DIR/venv"                     # ya no hace falta el entorno aparte
 fi
-if ! qt_ok; then
+if [[ -z "$PYTHON" ]]; then
   aviso "Tu distribución no trae PySide6; lo instalo en un entorno aparte (unos 85 MB, puede tardar)."
   mkdir -p "$DATA_DIR"
-  python3 -m venv "$DATA_DIR/venv" || error "No pude crear el entorno de Python (instala python3-venv)."
+  "$(command -v /usr/bin/python3 || command -v python3)" -m venv "$DATA_DIR/venv" || error "No pude crear el entorno de Python (instala python3-venv)."
   "$DATA_DIR/venv/bin/pip" install --upgrade pip >/dev/null
   "$DATA_DIR/venv/bin/pip" install PySide6-Essentials || error "No pude instalar PySide6."
   PYTHON="$DATA_DIR/venv/bin/python"
