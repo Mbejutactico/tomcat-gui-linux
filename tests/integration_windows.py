@@ -267,9 +267,11 @@ def main():
         code, out = tcc(id11, "deploy", nueva2, "--nombre", "tienda", "--reemplazar")
         check(code == 0, "reemplaza", out)
         check(responde("http://localhost:8081/tienda/hi", "hola jakarta v2")[0], "responde la versión nueva")
-        nuevos = [n for n in papelera() if n not in antes]
-        check(any(n.startswith("tienda") for n in nuevos), "la versión anterior está en la papelera de reciclaje",
-              nuevos)
+        # Se cuentan: la papelera ya puede tener un «tienda.war» de una prueba anterior (mismo nombre)
+        despues = papelera()
+        cuantos = [sum(1 for n in lst if n.lower().startswith("tienda")) for lst in (antes, despues)]
+        check(cuantos[1] == cuantos[0] + 1, "la versión anterior está en la papelera de reciclaje",
+              f"antes {cuantos[0]}, después {cuantos[1]}: {despues}")
         code, out = tcc(id9, "deploy", vieja, "--nombre", "tienda")
         check(code == 0 and "Lista: http://localhost:8080/tienda" in out, "despliega en el servicio", out)
         check(responde("http://localhost:8080/tienda/hi", "hola javax")[0], "la app de Tomcat 9 responde")
