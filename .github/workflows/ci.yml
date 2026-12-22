@@ -1,6 +1,7 @@
 # Pruebas automáticas en cada cambio a master y en cada pull request.
 # Dos entornos, como los usa la gente: Python con PySide6 de pip (venv, como hace install.sh cuando la
 # distro no lo trae) y Python del sistema con los paquetes de la distro (Arch, como CachyOS).
+# Y Tomcat 9 y 11 oficiales de Apache, de verdad: desplegar, convertir apps viejas, reemplazar y eliminar.
 name: CI
 
 on:
@@ -45,8 +46,8 @@ jobs:
 
       - name: Scripts de shell (bash -n y shellcheck)
         run: |
-          for f in install.sh uninstall.sh tests/smoke.sh; do bash -n "$f"; done
-          shellcheck -S warning install.sh uninstall.sh tests/smoke.sh
+          for f in install.sh uninstall.sh tests/smoke.sh tests/integration-tomcat.sh; do bash -n "$f"; done
+          shellcheck -S warning install.sh uninstall.sh tests/smoke.sh tests/integration-tomcat.sh
 
       - name: Plantillas de issues
         run: |
@@ -81,3 +82,47 @@ jobs:
 
       - name: Arranque sin pantalla
         run: tests/smoke.sh python tomcat_control.py
+
+  tomcat:
+    name: Tomcat ${{ matrix.version }} de verdad
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["9.0.122", "11.0.30"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Descargar Tomcat de Apache (verificando su SHA-512)
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          bajar() {   # bajar RUTA ARCHIVO: de archive.apache.org, o del CDN si falla; con su SHA-512
+            local base
+            for base in https://archive.apache.org/dist/tomcat https://dlcdn.apache.org/tomcat; do
+              if curl -fsSL --retry 3 -o "$2" "$base/$1/$2" && curl -fsSL --retry 3 -o "$2.sha512" "$base/$1/$2.sha512"; then
+                break
+              fi
+            done
+            [[ "$(sha512sum "$2" | cut -d' ' -f1)" == "$(cut -d' ' -f1 "$2.sha512")" ]] || { echo "::error::SHA-512 de $2"; exit 1; }
+            echo "SHA-512 verificado: $2"
+          }
+          tomcat() { bajar "tomcat-${1%%.*}/v$1/bin" "apache-tomcat-$1.tar.gz"; tar xzf "apache-tomcat-$1.tar.gz"; }
+          tomcat 9.0.122                    # su servlet-api.jar compila la app vieja (javax) de prueba
+          [[ "$VERSION" == 9.0.122 ]] || tomcat "$VERSION"
+          # La herramienta de migración, por si este Tomcat no la trae (la prueba la usa solo en ese caso)
+          bajar jakartaee-migration/v1.0.12/binaries jakartaee-migration-1.0.12-shaded.jar
+          ls "apache-tomcat-$VERSION/lib"
+
+      - name: Desplegar, convertir, reemplazar y eliminar con Tomcat ${{ matrix.version }}
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          java -version
+          tests/integration-tomcat.sh "apache-tomcat-$VERSION" apache-tomcat-9.0.122/lib/servlet-api.jar \
+            "$PWD/jakartaee-migration-1.0.12-shaded.jar"

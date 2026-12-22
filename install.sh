@@ -243,6 +243,7 @@ info "Listo."
 echo "    App:      busca \"Tomcat Control\" en el menú de aplicaciones"
 echo "    Al cerrarla con Tomcat activo, queda junto al reloj (bandeja del sistema)"
 echo "    Terminal: tomcat-control [ID] start | stop | restart | status | logs"
+echo "              tomcat-control [ID] apps | deploy ARCHIVO.war | undeploy NOMBRE | javaee"
 echo "              tomcat-control list"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;

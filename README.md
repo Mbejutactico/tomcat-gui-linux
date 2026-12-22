@@ -38,6 +38,8 @@ Pequeña app para Linux que te deja **ver si Apache Tomcat está activo, iniciar
 - Activar o desactivar el inicio automático al iniciar sesión
 - **Varias versiones a la vez** (por ejemplo Tomcat 9 y Tomcat 11), cada una con su estado y puerto
 - Avisa si el puerto ya está ocupado por otro Tomcat
+- **Aplicaciones (WAR):** ver las que tiene cada Tomcat, **agregar** un `.war` arrastrándolo a la ventana o con «Agregar WAR…», **reemplazar** una versión y **eliminar** (siempre a la papelera, nunca se borra nada)
+- **Apps de Tomcat 9 en Tomcat 10/11:** detecta solo si un WAR usa `javax.servlet` y lo pone en `webapps-javaee` para que Tomcat lo convierta (ver abajo)
 - También se usa desde la terminal
 - Funciona con tu usuario: **no necesita root** (usa servicios de usuario de systemd)
 
@@ -95,6 +97,47 @@ tomcat-control --version
 ```
 
 Con varias instalaciones, indica cuál usando su versión como ID: `tomcat-control 11.0.29 start`.
+
+Aplicaciones desde la terminal:
+
+```bash
+tomcat-control apps                                 # las apps y su dirección
+tomcat-control deploy ~/proyecto/target/tienda.war  # la despliega y espera a que Tomcat la tome
+tomcat-control deploy tienda.war --nombre ROOT      # en la raíz: http://localhost:8080/
+tomcat-control deploy tienda.war --reemplazar       # pisa la anterior (que va a la papelera)
+tomcat-control undeploy tienda                      # a la papelera
+tomcat-control javaee                               # prepara webapps-javaee (Tomcat 10+)
+```
+
+### Aplicaciones (WAR)
+
+En la sección **Aplicaciones** de la ventana:
+
+- **Agregar:** arrastra uno o varios `.war` a la ventana, o usa «Agregar WAR…». Antes de copiarlo, Tomcat Control mira qué API usa la app y te muestra en qué dirección va a quedar (puedes cambiar el nombre; `ROOT` es la raíz).
+- **Reemplazar:** si ya hay una app con ese nombre, te avisa; la versión anterior va a la papelera y Tomcat toma la nueva (también si estaba apagado).
+- **Aviso al terminar:** con Tomcat encendido, la ventana te dice cuándo la app quedó lista o si Tomcat no pudo iniciarla (con un enlace al registro).
+- **Eliminar:** manda a la papelera el WAR, su carpeta y, si vino de `webapps-javaee`, también el original (si no, Tomcat la volvería a convertir). Las apps que vienen con Tomcat (`ROOT`, `manager`, `docs`…) piden una confirmación aparte.
+
+### Apps de Tomcat 9 en Tomcat 10 u 11
+
+Tomcat 10 cambió `javax.servlet` por `jakarta.servlet`, así que un WAR hecho para Tomcat 9 o anterior no funciona tal cual en Tomcat 10 u 11. Pero Tomcat 10+ lo **convierte solo** si lo pones en la carpeta `webapps-javaee`:
+
+- Si agregas un WAR viejo a Tomcat 10/11, Tomcat Control lo detecta y te ofrece ponerlo ahí (recomendado).
+- Si agregas un WAR nuevo (`jakarta`) a Tomcat 9, te avisa que no va a funcionar.
+- La fila de abajo de **Aplicaciones** crea la carpeta `webapps-javaee` si falta.
+- Para convertir, Tomcat necesita la **herramienta de migración** de Apache (`jakartaee-migration-…-shaded.jar`) en su carpeta `lib`. Si falta, «Solucionar…» la copia de otro Tomcat tuyo que la tenga, o te deja elegir el `.jar` descargado de [la página de Apache](https://tomcat.apache.org/download-migration.cgi). Tomcat la carga al reiniciarse.
+
+**Probado con una app real:** un proyecto hecho para Tomcat 9 (`pro-1.0-SNAPSHOT.war`, 34,7 MB, con JSP que usan `javax.servlet` y conexión a base de datos) desplegado en Tomcat 11.0.30. Tomcat Control lo detectó, Tomcat lo convirtió y la app funcionó completa, login con base de datos incluido.
+
+<p align="center">
+  <img src="screenshots/prueba-war-tomcat9-en-11.png" alt="Diálogo al soltar un WAR de Tomcat 9 en Tomcat 11: detecta javax.servlet y recomienda convertirlo" width="380">
+</p>
+<p align="center">
+  <img src="screenshots/prueba-aviso-lista.png" alt="Aviso del sistema: pro-1.0-SNAPSHOT lista" width="300">
+  &nbsp;
+  <img src="screenshots/prueba-app-abierta.png" alt="La app convertida abierta en el navegador" width="420">
+</p>
+<p align="center"><sub>Detección al soltar el WAR · Aviso cuando Tomcat terminó · La app convertida funcionando en Tomcat 11</sub></p>
 
 ### Varias versiones al mismo tiempo
 
@@ -155,6 +198,8 @@ A small Linux app to **check whether Apache Tomcat is running, start it and stop
 - Toggle autostart on login
 - **Several versions side by side** (e.g. Tomcat 9 and Tomcat 11), each with its own status and port
 - Warns if the port is already taken by another Tomcat
+- **Web apps (WAR):** list them, **add** a `.war` by dragging it onto the window or with "Agregar WAR…", **replace** and **remove** (always to the trash, nothing is deleted)
+- **Tomcat 9 apps on Tomcat 10/11:** detects WARs that use `javax.servlet` and puts them in `webapps-javaee` so Tomcat converts them; installs Apache's migration tool if it's missing. Tested with a real 35 MB Tomcat 9 project (JSP + database) running on Tomcat 11.0.30 (screenshots above)
 - Command-line mode too
 - Runs as your user: **no root needed** (uses systemd user services)
 
@@ -187,6 +232,10 @@ Open **Tomcat Control** from your app menu, or use the terminal:
 ```bash
 tomcat-control list
 tomcat-control [ID] start|stop|restart|status|logs|enable|disable
+tomcat-control [ID] apps
+tomcat-control [ID] deploy FILE.war [--nombre NAME] [--reemplazar] [--sin-convertir] [--forzar]
+tomcat-control [ID] undeploy NAME
+tomcat-control [ID] javaee [jakartaee-migration-X-shaded.jar]
 ```
 
 The ID is the Tomcat version (e.g. `11.0.29`) and is only needed when several installs are registered.

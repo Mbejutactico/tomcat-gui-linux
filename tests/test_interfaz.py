@@ -1,46 +1,12 @@
 """Pruebas de la ventana sin pantalla: interruptores con nombre accesible y que respondan a la acción
 «Toggle» de los lectores de pantalla (issue #3). Uso: python -m pytest tests/"""
-import os
-import sys
-
 import pytest
 
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-import tomcat_control as tc                                # noqa: E402
+import tomcat_control as tc
 
 pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtGui import QAccessible                      # noqa: E402
-from PySide6.QtWidgets import QApplication, QMainWindow    # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def ventana(tmp_path_factory):
-    """Abre la interfaz real con un Tomcat de mentira y la devuelve sin entrar al bucle de eventos."""
-    tmp = tmp_path_factory.mktemp("tc")
-    (tmp / "tomcat" / "conf").mkdir(parents=True)
-    (tmp / "tomcat" / "conf" / "server.xml").write_text('<Connector port="8081" protocol="HTTP/1.1"/>')
-    conf = tmp / "instances.conf"
-    conf.write_text(f"9.0.99\t{tmp / 'tomcat'}\n")
-    os.environ["XDG_CONFIG_HOME"] = str(tmp / "cfg")
-    tc.CONF = str(conf)
-    tc.run = lambda cmd, timeout=10: (1, "")               # sin systemd de verdad
-    tc.manual_pid = lambda inst: None
-    tc.java_version = lambda: "17"
-    capturado = {}
-
-    def exec_falso(self):
-        capturado["win"] = next(w for w in QApplication.topLevelWidgets() if isinstance(w, QMainWindow))
-        return 0
-    original = QApplication.exec
-    QApplication.exec = exec_falso
-    try:
-        tc.gui()
-    finally:
-        QApplication.exec = original
-    QAccessible.setActive(True)
-    return capturado["win"]
+from PySide6.QtWidgets import QApplication                 # noqa: E402
 
 
 def interruptores(win):
