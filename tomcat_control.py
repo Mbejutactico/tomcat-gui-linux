@@ -31,7 +31,7 @@ WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))            # armado con PyInstaller (.exe)
 
 APP_NAME = "Tomcat Control"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 APP_URL = "https://github.com/Mbejutactico/tomcat-gui-linux"
 
 
@@ -89,26 +89,52 @@ def unit(inst):
     return f"tomcat-control-{inst['id']}.service"
 
 
+_PORT = {}      # carpeta -> (server.xml ya leído, puerto): se vuelve a buscar solo si el archivo cambió
+
+
 def port_of(inst):
     """Puerto del primer conector HTTP de server.xml (ignora los comentarios y AJP)."""
-    try:
-        xml = open(os.path.join(inst["dir"], "conf", "server.xml"), encoding="utf-8", errors="replace").read()
-    except OSError:
-        return 8080
-    xml = re.sub(r"<!--.*?-->", "", xml, flags=re.S)
+    xml = _server_xml(inst)
+    hit = _PORT.get(inst["dir"])
+    if hit and hit[0] is xml:
+        return hit[1]
+    port = 8080
     for tag in re.findall(r"<Connector\b[^>]*>", xml, flags=re.S):
         proto = re.search(r'protocol="([^"]*)"', tag)
         if proto and "AJP" in proto.group(1).upper():
             continue
-        port = re.search(r'port="(\d+)"', tag)
-        if port:
-            return int(port.group(1))
-    return 8080
+        found = re.search(r'port="(\d+)"', tag)
+        if found:
+            port = int(found.group(1))
+            break
+    _PORT[inst["dir"]] = (xml, port)
+    return port
+
+
+def proc_listening(port):
+    """¿Algún programa escucha en ese puerto TCP? Según /proc/net; None si no se puede leer."""
+    want, read = b":%04X" % port, False
+    for path in ("/proc/net/tcp6", "/proc/net/tcp"):       # Java escucha en tcp6 (también para IPv4)
+        try:
+            with open(path, "rb", buffering=4096) as fh:
+                fh.readline()                              # los títulos
+                for line in fh:                            # se para al encontrarlo: los que escuchan van primero
+                    f = line.split(None, 4)
+                    if len(f) > 3 and f[3] == b"0A" and f[1].endswith(want):         # 0A = LISTEN
+                        return True
+        except OSError:
+            continue
+        read = True
+    return False if read else None
 
 
 def listening(port):
     if WINDOWS:
         return w_listening(port)
+    # Lo mismo que «ss -ltn sport = :PUERTO», pero sin ejecutar un programa cada 2 segundos
+    found = proc_listening(port)
+    if found is not None:
+        return found
     code, out = run(["ss", "-ltnH", f"sport = :{port}"])
     return code == 0 and bool(out)
 
@@ -143,10 +169,39 @@ def is_running(st):
     return st["state"] in ("active", "starting", "manual")
 
 
+_ENABLED = {}   # servicio -> (huella de sus archivos, habilitado, cuándo se preguntó)
+
+
+def _enabled_print(inst):
+    """Lo que cambia cuando se habilita o deshabilita el servicio: la carpeta de servicios del usuario, el
+    enlace en default.target.wants y el propio servicio."""
+    d = unit_dir()
+    out = []
+    for path in (d, os.path.join(d, "default.target.wants"), os.path.join(d, "default.target.wants", unit(inst)),
+                 unit_path(inst)):
+        try:
+            st = os.lstat(path)
+            out.append((st.st_mtime_ns, st.st_ino, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
 def enabled(inst):
     if WINDOWS:
         return w_enabled(inst)
-    return run(["systemctl", "--user", "is-enabled", "--quiet", unit(inst)])[0] == 0
+    # Se le pregunta a systemd solo si cambió algo de eso (o cada 30 s, por las dudas): antes, cada 2 s
+    key, fp = unit(inst), _enabled_print(inst)
+    hit = _ENABLED.get(key)
+    if hit and hit[0] == fp and time.monotonic() - hit[2] < 30:
+        return hit[1]
+    code, answer = run(["systemctl", "--user", "is-enabled", unit(inst)])
+    on = code == 0
+    if answer:          # «enabled», «disabled»…; si systemd no contestó, no se guarda: se pregunta de nuevo en 2 s
+        _ENABLED[key] = (fp, on, time.monotonic())
+    else:
+        _ENABLED.pop(key, None)
+    return on
 
 
 def set_enabled(inst, on):
@@ -154,6 +209,7 @@ def set_enabled(inst, on):
     if WINDOWS:
         return w_set_enabled(inst, on)
     code, _ = run(["systemctl", "--user", "enable" if on else "disable", unit(inst)])
+    _ENABLED.pop(unit(inst), None)                       # la próxima vez se pregunta de nuevo
     return code == 0, ""
 
 
@@ -221,12 +277,23 @@ TOOL_CLASS = "org/apache/tomcat/jakartaee/Migration.class"
 PART = ".tomcat-control.part"           # archivo a medio copiar: Tomcat no despliega lo que no termina en .war
 
 
+_XML = {}       # ruta -> (texto leído, texto sin comentarios)
+
+
 def _server_xml(inst):
+    """server.xml sin comentarios. Se lee siempre (es barato); se vuelve a procesar solo si el texto cambió."""
+    path = os.path.join(inst["dir"], "conf", "server.xml")
     try:
-        xml = open(os.path.join(inst["dir"], "conf", "server.xml"), encoding="utf-8", errors="replace").read()
+        raw = open(path, encoding="utf-8", errors="replace").read()
     except OSError:
+        _XML.pop(path, None)
         return ""
-    return re.sub(r"<!--.*?-->", "", xml, flags=re.S)
+    hit = _XML.get(path)
+    if hit and hit[0] == raw:
+        return hit[1]
+    clean = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
+    _XML[path] = (raw, clean)
+    return clean
 
 
 def _attr(tag, name):
@@ -239,9 +306,21 @@ def _resolve(inst, path):
     return os.path.normpath(path if os.path.isabs(path) else os.path.join(inst["dir"], path))
 
 
+_HOST = {}      # carpeta -> (server.xml ya leído, resultado)
+
+
 def host_config(inst):
     """Carpetas y opciones del Host por defecto de server.xml (con los valores por defecto de Tomcat)."""
     xml = _server_xml(inst)
+    hit = _HOST.get(inst["dir"])
+    if hit and hit[0] is xml:
+        return dict(hit[1])
+    result = _host_config(inst, xml)
+    _HOST[inst["dir"]] = (xml, result)
+    return dict(result)
+
+
+def _host_config(inst, xml):
     engine = re.search(r"<Engine\b[^>]*>", xml)
     engine_name = (_attr(engine.group(0), "name") if engine else None) or "Catalina"
     default_host = (_attr(engine.group(0), "defaultHost") if engine else None) or "localhost"
@@ -427,6 +506,9 @@ def is_migration_jar(path):
         return False
 
 
+_TOOL = {}      # carpeta lib -> (los .jar candidatos con tamaño y fecha, resultado, cuándo se revisó)
+
+
 def migration_tool(inst):
     """Ruta del .jar de la herramienta de migración en lib/, o None si falta."""
     lib = os.path.join(inst["dir"], "lib")
@@ -434,10 +516,26 @@ def migration_tool(inst):
         names = sorted(os.listdir(lib))
     except OSError:
         return None
+    candidates = []
     for n in names:
-        if n.endswith(".jar") and "migration" in n.lower() and is_migration_jar(os.path.join(lib, n)):
-            return os.path.join(lib, n)
-    return None
+        if n.endswith(".jar") and "migration" in n.lower():
+            try:
+                st = os.stat(os.path.join(lib, n))
+                candidates.append((n, st.st_size, st.st_mtime_ns, st.st_ino))
+            except OSError:
+                pass
+    # Abrir el .jar (es un zip) cada 2 s cuesta: se revisa de nuevo solo si cambió algún candidato
+    key = tuple(candidates)
+    hit = _TOOL.get(lib)
+    if hit and hit[0] == key and time.monotonic() - hit[2] < 60:
+        return hit[1]
+    result = None
+    for n, *_ in candidates:
+        if is_migration_jar(os.path.join(lib, n)):
+            result = os.path.join(lib, n)
+            break
+    _TOOL[lib] = (key, result, time.monotonic())
+    return result
 
 
 def tool_candidates(skip_dir=None):
@@ -470,6 +568,7 @@ def install_migration_tool(inst, jar):
         os.replace(tmp, dest)
     except OSError as e:
         return False, f"No pude copiarla a {lib}: {e.strerror or e}"
+    _TOOL.pop(lib, None)                                 # la próxima vez se revisa de nuevo
     return True, dest
 
 
@@ -1880,6 +1979,7 @@ def remove_unit(inst):
     except OSError:
         pass
     run(["systemctl", "--user", "daemon-reload"], timeout=30)
+    _ENABLED.pop(unit(inst), None)
 
 
 def add_tomcat_dir(d):

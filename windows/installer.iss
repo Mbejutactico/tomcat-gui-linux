@@ -1,6 +1,6 @@
 ; Instalador de Tomcat Control para Windows 10 y 11 (Inno Setup 6).
 ; No hace falta ser administrador: se instala para tu usuario (o para todos, si eliges eso al empezar).
-; Lo arma windows\build.py:  ISCC /DMyVersion=2.3.0 windows\installer.iss
+; Lo arma windows\build.py:  ISCC /DMyVersion=2.3.1 windows\installer.iss
 
 #ifndef MyVersion
   #define MyVersion "0.0.0"
