@@ -17,7 +17,7 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 BIN_DIR="$HOME/.local/bin"
 DATA_DIR="$HOME/.local/share/tomcat-control"
 APP_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 
 info()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 aviso() { printf '\033[1;33mAVISO:\033[0m %s\n' "$*"; }
@@ -25,25 +25,19 @@ error() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] && error "No ejecutes el instalador con sudo; se instala para tu usuario."
 [[ -f "$REPO_DIR/tomcat_control.py" ]] || error "No encuentro tomcat_control.py junto a install.sh."
+[[ -f "$REPO_DIR/tomcat-control.svg" ]] || error "No encuentro tomcat-control.svg (el ícono) junto a install.sh."
 command -v python3 >/dev/null || error "Falta python3."
 systemctl --user show-environment >/dev/null 2>&1 \
   || error "Tu sistema no tiene systemd de usuario disponible; Tomcat Control lo necesita."
 
 # ------------------------------------------------------------ dependencias
-instalar_paquete() {   # $1 = nombre "lógico": qt | rsvg
-  if   command -v pacman  >/dev/null; then
-    case "$1" in qt) sudo pacman -S --needed --noconfirm pyside6 ;; rsvg) sudo pacman -S --needed --noconfirm librsvg ;; esac
+instalar_pyside6() {
+  if   command -v pacman  >/dev/null; then sudo pacman -S --needed --noconfirm pyside6
   elif command -v apt-get >/dev/null; then
-    case "$1" in
-      qt) sudo apt-get install -y python3-pyside6.qtwidgets python3-pyside6.qtgui python3-pyside6.qtcore \
-                                  python3-pyside6.qtnetwork ;;
-      rsvg) sudo apt-get install -y librsvg2-bin ;;
-    esac
-  elif command -v dnf     >/dev/null; then
-    case "$1" in qt) sudo dnf install -y python3-pyside6 ;; rsvg) sudo dnf install -y librsvg2-tools ;; esac
-  elif command -v zypper  >/dev/null; then
-    case "$1" in qt) sudo zypper --non-interactive install python3-pyside6 ;;
-                 rsvg) sudo zypper --non-interactive install rsvg-convert ;; esac
+    sudo apt-get install -y python3-pyside6.qtwidgets python3-pyside6.qtgui python3-pyside6.qtcore \
+                            python3-pyside6.qtnetwork
+  elif command -v dnf     >/dev/null; then sudo dnf install -y python3-pyside6
+  elif command -v zypper  >/dev/null; then sudo zypper --non-interactive install python3-pyside6
   else
     return 1
   fi
@@ -64,7 +58,7 @@ elegir_python() {
 PYTHON="$(elegir_python || true)"
 if [[ -z "$PYTHON" ]]; then
   info "Instalando PySide6 (la interfaz de la app)..."
-  instalar_paquete qt || true
+  instalar_pyside6 || true
   PYTHON="$(elegir_python || true)"
 fi
 if [[ -n "$PYTHON" && -d "$DATA_DIR/venv" ]]; then
@@ -77,10 +71,6 @@ if [[ -z "$PYTHON" ]]; then
   "$DATA_DIR/venv/bin/pip" install --upgrade pip >/dev/null
   "$DATA_DIR/venv/bin/pip" install PySide6-Essentials || error "No pude instalar PySide6."
   PYTHON="$DATA_DIR/venv/bin/python"
-fi
-if ! command -v rsvg-convert >/dev/null; then
-  info "Instalando rsvg-convert (para el ícono)..."
-  instalar_paquete rsvg || aviso "No pude instalar rsvg-convert; la app usará un ícono genérico."
 fi
 command -v java >/dev/null || aviso "No encontré Java. Tomcat lo necesita (Tomcat 9: Java 8+, Tomcat 10/11: Java 11/17+)."
 
@@ -195,21 +185,10 @@ exec "$PYTHON" "$DATA_DIR/tomcat_control.py" "\$@"
 EOF
 chmod +x "$BIN_DIR/tomcat-control"
 
-ICONO_SVG=""
-while IFS=$'\t' read -r _id _dir; do
-  [[ -f "$_dir/webapps/ROOT/tomcat.svg" ]] && { ICONO_SVG="$_dir/webapps/ROOT/tomcat.svg"; break; }
-done < "$CONF"
-
-ICONO_MENU="network-server"
-if [[ -n "$ICONO_SVG" ]] && command -v rsvg-convert >/dev/null; then
-  mkdir -p "$ICON_DIR"
-  # PNG: algunos menús y bandejas GTK no dibujan bien este SVG
-  rsvg-convert -w 256 -h 256 --keep-aspect-ratio "$ICONO_SVG" -o "$ICON_DIR/tomcat-control.png"
-  rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/tomcat-control.svg"
-  ICONO_MENU="tomcat-control"
-else
-  aviso "No pude preparar el logo de Tomcat (falta webapps/ROOT/tomcat.svg o rsvg-convert); uso un ícono genérico."
-fi
+# Ícono propio de Tomcat Control (antes se armaba con el logo de cada Tomcat y rsvg-convert)
+mkdir -p "$ICON_DIR"
+install -m 644 "$REPO_DIR/tomcat-control.svg" "$ICON_DIR/tomcat-control.svg"
+rm -f "$HOME/.local/share/icons/hicolor/256x256/apps/tomcat-control.png"     # el de la versión anterior
 
 cat > "$APP_DIR/tomcat-control.desktop" <<EOF
 [Desktop Entry]
@@ -217,7 +196,7 @@ Type=Application
 Name=Tomcat Control
 Comment=Ver estado, iniciar y detener Apache Tomcat
 Exec=$BIN_DIR/tomcat-control
-Icon=$ICONO_MENU
+Icon=tomcat-control
 Terminal=false
 Categories=Development;
 Keywords=tomcat;java;servidor;server;

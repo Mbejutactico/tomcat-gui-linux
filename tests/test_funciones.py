@@ -125,8 +125,10 @@ def test_aplicaciones_desplegadas(tmp_path):
 # ------------------------------------------------------------ modo terminal
 def test_cli_sin_instalaciones(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tc, "CONF", str(tmp_path / "no-existe.conf"))
+    monkeypatch.setattr(tc, "detect_tomcats", lambda: [])          # la primera vez busca: no encuentra nada
     assert tc.cli(["status"]) == 1
-    assert "install.sh" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "tomcat-control buscar" in out and "tomcat-control agregar CARPETA" in out
 
 
 def test_cli_comando_desconocido(tmp_path, monkeypatch, capsys):

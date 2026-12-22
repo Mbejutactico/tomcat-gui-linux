@@ -48,7 +48,7 @@ Pequeña app para **Linux y Windows 10/11** que te deja **ver si Apache Tomcat e
 - Linux con **systemd** (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
 - **Apache Tomcat** descargado de [tomcat.apache.org](https://tomcat.apache.org) (versiones 9, 10 u 11) en una carpeta donde tu usuario pueda escribir
 - **Java** instalado (Tomcat 9: Java 8+ · Tomcat 10: Java 11+ · Tomcat 11: Java 17+)
-- Python 3 y **PySide6** (Qt 6), y `rsvg-convert` para el ícono: el instalador los instala solo con `pacman`, `apt`, `dnf` o `zypper`
+- Python 3 y **PySide6** (Qt 6): el instalador lo instala solo con `pacman`, `apt`, `dnf` o `zypper`
 
 ### Instalación
 
@@ -69,6 +69,26 @@ Para agregar otra versión más adelante, ejecuta `install.sh` otra vez con la n
 > Si tu terminal usa **fish**, ejecuta los scripts igual con `bash install.sh`.
 
 También puedes descargar el paquete `tomcat-control-….tar.gz` de [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest), descomprimirlo y ejecutar `bash install.sh` dentro.
+
+#### Arch, CachyOS y Manjaro (AUR)
+
+```bash
+paru -S tomcat-control          # o yay -S tomcat-control, cuando esté publicado en AUR
+```
+
+Cada release trae también su `PKGBUILD`: en una carpeta con ese archivo, `makepkg -si`. Al abrir Tomcat Control por primera vez busca tus Tomcat solo; si no encuentra el tuyo, usa **⋯ → «Agregar carpeta de Tomcat…»**. Si ya lo tienes instalado con `install.sh`, no hace falta el paquete. Para desinstalar el paquete, quita antes cada Tomcat con **⋯ → «Quitar…»** (o `tomcat-control quitar ID`): así se detienen y se borran sus servicios de usuario, que `pacman` no puede tocar.
+
+#### Buscar, agregar y quitar Tomcat desde la app
+
+El botón **⋯** (arriba a la derecha) busca Tomcat de nuevo, agrega una carpeta a mano o quita uno de la lista, sin volver a ejecutar `install.sh`. Al agregarlo, la app crea su servicio de usuario; al quitarlo, lo detiene y borra el servicio (la carpeta de Tomcat no se toca). Lo mismo por terminal:
+
+```bash
+tomcat-control buscar              # busca en tu carpeta personal, Descargas, /opt y /usr/local
+tomcat-control agregar CARPETA     # agrega uno a mano
+tomcat-control quitar ID           # lo saca de la lista (lo detiene si está iniciado; no borra nada)
+```
+
+> El Tomcat que instala tu distribución con sus paquetes (por ejemplo `tomcat10` en Arch) funciona como **servicio del sistema** con su propio usuario: Tomcat Control no lo maneja. Úsalo con `sudo systemctl start tomcat10`, o descarga Tomcat de [tomcat.apache.org](https://tomcat.apache.org) en una carpeta tuya.
 
 #### Verificar una descarga
 
@@ -106,13 +126,13 @@ Cómo se maneja cada uno:
 
 Todo lo demás es igual que en Linux: aplicaciones WAR (arrastrar, reemplazar, eliminar a la **papelera de reciclaje**), apps de Tomcat 9 en Tomcat 10/11, registros, bandeja junto al reloj y la terminal (`tomcat-control.exe`, en la carpeta del programa).
 
-Comandos que solo existen en Windows:
+Comandos de Windows (`buscar`, `agregar` y `quitar` también existen en Linux):
 
 ```bat
 tomcat-control buscar              :: busca Tomcat en la PC y los agrega a la lista
 tomcat-control agregar CARPETA     :: agrega uno a mano
 tomcat-control quitar ID           :: lo saca de la lista (no borra nada)
-tomcat-control 9.0.122 permitir    :: el servicio, sin pedir permiso de administrador cada vez
+tomcat-control 9.0.122 permitir    :: solo Windows: el servicio, sin pedir permiso de administrador cada vez
 ```
 
 Para probarlo en otra PC, paso a paso: [docs/PROBAR-EN-WINDOWS.md](docs/PROBAR-EN-WINDOWS.md).
@@ -204,7 +224,7 @@ bash uninstall.sh ~/apache-tomcat-9.0.122 # deja de gestionar solo esa instalaci
 | "No tienes permiso de escritura…" | Tomcat está en una carpeta del sistema: `sudo chown -R $USER: /ruta/a/tomcat` |
 | `tomcat-control: command not found` | Agrega `~/.local/bin` a tu PATH (bash/zsh: `export PATH="$HOME/.local/bin:$PATH"` · fish: `fish_add_path ~/.local/bin`) |
 | No aparece en el menú | Cierra sesión y vuelve a entrar |
-| Aparece un ícono genérico | Tu Tomcat no tiene `webapps/ROOT/tomcat.svg` o falta `rsvg-convert`; reinstala después de instalarlo |
+| No encuentra mi Tomcat | **⋯ → «Agregar carpeta de Tomcat…»** y elige la carpeta que tiene `bin`, `conf` y `lib` |
 
 ### Archivos que instala
 
@@ -215,9 +235,9 @@ bash uninstall.sh ~/apache-tomcat-9.0.122 # deja de gestionar solo esa instalaci
 | `~/.config/systemd/user/tomcat-control-<versión>.service` | Un servicio por cada Tomcat |
 | `~/.config/tomcat-control/instances.conf` | Lista de instalaciones registradas |
 | `~/.local/share/applications/tomcat-control.desktop` | Acceso en el menú |
-| `~/.local/share/icons/hicolor/256x256/apps/tomcat-control.png` | Ícono, generado desde tu propio Tomcat |
+| `~/.local/share/icons/hicolor/scalable/apps/tomcat-control.svg` | Ícono |
 
-El logo no se incluye en este repositorio: el instalador lo toma de tu instalación de Tomcat.
+El ícono (un servidor con orejas de gato) es un diseño propio de este proyecto: no es el logo de Apache Tomcat.
 
 ---
 
@@ -250,7 +270,7 @@ A small Linux app to **check whether Apache Tomcat is running, start it and stop
 - Linux with **systemd** (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
 - **Apache Tomcat** downloaded from [tomcat.apache.org](https://tomcat.apache.org) (9, 10 or 11) in a folder your user can write to
 - **Java** (Tomcat 9: Java 8+ · Tomcat 10: Java 11+ · Tomcat 11: Java 17+)
-- Python 3 and **PySide6** (Qt 6), plus `rsvg-convert` for the icon: installed automatically via `pacman`, `apt`, `dnf` or `zypper`
+- Python 3 and **PySide6** (Qt 6): installed automatically via `pacman`, `apt`, `dnf` or `zypper`
 
 ### Install
 
@@ -262,6 +282,8 @@ bash install.sh /path/to/tomcat      # or point it to a specific install
 ```
 
 Run `install.sh` again with another path to register more versions.
+
+**Arch / CachyOS / Manjaro (AUR):** `paru -S tomcat-control` once it's published on the AUR (each release also ships its `PKGBUILD`: `makepkg -si`). On first launch it searches for your Tomcats; the **⋯** button searches again, adds a folder or removes one (the app creates or removes its systemd user service). Same from the terminal: `tomcat-control buscar | agregar FOLDER | quitar ID`. Tomcat installed from your distro's packages (e.g. Arch's `tomcat10`) is a system service and isn't managed by Tomcat Control.
 
 You can also download `tomcat-control-….tar.gz` from [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest). Every release is built by GitHub Actions from `master` and ships SHA-256 hashes plus a signed attestation (`gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux`).
 

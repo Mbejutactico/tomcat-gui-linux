@@ -8,6 +8,9 @@ import zipfile
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Nada de las pruebas cae en tu ~/.config (servicios de systemd de usuario, lista de Tomcat)
+import tempfile                                            # noqa: E402
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="tc-pruebas-")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import tomcat_control as tc                                # noqa: E402
