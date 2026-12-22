@@ -55,9 +55,10 @@ def _ventana_sesion(tmp_path_factory):
     os.environ["XDG_CONFIG_HOME"] = str(tmp / "cfg")
     os.environ["XDG_DATA_HOME"] = str(tmp / "data")
     os.environ["TOMCAT_CONTROL_TRASH"] = "xdg"
-    saved = {n: getattr(tc, n) for n in ("CONF", "run", "manual_pid", "java_version")}
+    saved = {n: getattr(tc, n) for n in ("CONF", "run", "manual_pid", "java_version", "proc_listening")}
     tc.CONF = str(conf)
     tc.run = lambda cmd, timeout=10: (1, "")               # sin systemd de verdad
+    tc.proc_listening = lambda port: False                 # ni los puertos de tu PC
     tc.manual_pid = lambda inst: None
     tc.java_version = lambda: "17"
     capturado = {}
@@ -84,9 +85,19 @@ def _ventana_sesion(tmp_path_factory):
 def ventana(_ventana_sesion, monkeypatch):
     """La ventana, sin systemd de verdad durante cada prueba."""
     monkeypatch.setattr(tc, "run", lambda cmd, timeout=10: (1, ""))
+    monkeypatch.setattr(tc, "proc_listening", lambda port: False)
     monkeypatch.setattr(tc, "manual_pid", lambda inst: None)
     monkeypatch.setattr(tc, "CONF", str(_ventana_sesion.test_dir / "instances.conf"))
     win = _ventana_sesion
     win.cb.setCurrentIndex(0)                               # cada prueba empieza en Tomcat 9.0.99
     win.pending.clear()
     return win
+
+
+@pytest.fixture(autouse=True)
+def _sin_datos_guardados():
+    """Cada prueba empieza sin lo que Tomcat Control guarda para no repetir trabajo (servidor, herramienta,
+    «iniciar al encender»): así ninguna depende de lo que dejó la anterior."""
+    for cache in (tc._ENABLED, tc._TOOL, tc._XML, tc._PORT, tc._HOST):
+        cache.clear()
+    yield
