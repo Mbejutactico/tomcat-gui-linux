@@ -1,0 +1,37 @@
+# Maintainer: Mbejutactico <https://github.com/Mbejutactico>
+# Plantilla: el flujo de Release de GitHub completa la versión y el SHA-256 y publica el PKGBUILD
+# con cada release. Para AUR: ver docs/RELEASING.md («Publicar en AUR»).
+pkgname=tomcat-control
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Start, stop and deploy WAR files to Apache Tomcat from a window or the tray (unofficial)"
+arch=('any')
+url="https://github.com/Mbejutactico/tomcat-gui-linux"
+license=('MIT')
+depends=('python' 'pyside6' 'systemd' 'iproute2' 'procps-ng')
+optdepends=('java-runtime: para que Tomcat pueda iniciar (Tomcat 9: Java 8+, Tomcat 10/11: Java 11/17+)')
+source=("tomcat-control-$pkgver.tar.gz::$url/releases/download/v$pkgver/tomcat-control-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+  cd "tomcat-control-$pkgver"
+  install -Dm644 tomcat_control.py -t "$pkgdir/usr/share/tomcat-control/"
+  install -Dm644 tomcat-control.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/tomcat-control.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -dm755 "$pkgdir/usr/bin" "$pkgdir/usr/share/applications"
+  printf '#!/bin/sh\nexec /usr/bin/python3 /usr/share/tomcat-control/tomcat_control.py "$@"\n' \
+    > "$pkgdir/usr/bin/tomcat-control"
+  chmod 755 "$pkgdir/usr/bin/tomcat-control"
+  cat > "$pkgdir/usr/share/applications/tomcat-control.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Tomcat Control
+Comment=Ver estado, iniciar y detener Apache Tomcat
+Exec=tomcat-control
+Icon=tomcat-control
+Terminal=false
+Categories=Development;
+Keywords=tomcat;java;servidor;server;war;
+StartupWMClass=tomcat-control
+DESKTOP
+}

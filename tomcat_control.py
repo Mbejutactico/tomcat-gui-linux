@@ -31,7 +31,7 @@ WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))            # armado con PyInstaller (.exe)
 
 APP_NAME = "Tomcat Control"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 APP_URL = "https://github.com/Mbejutactico/tomcat-gui-linux"
 
 
@@ -1665,6 +1665,13 @@ def known_folder(name):
 
 def search_roots():
     """Dónde buscar Tomcat descomprimidos: [(carpeta, profundidad)]."""
+    if not WINDOWS:
+        # Los mismos lugares que install.sh: ~/apache-tomcat-*, ~/algo/apache-tomcat-*, /opt y /usr/local.
+        # El Tomcat de los repositorios de la distro (/usr/share/tomcat10…) es un servicio del sistema:
+        # no se busca, Tomcat Control maneja los descargados en una carpeta.
+        # Descargas primero: si se recorre dentro de ~ (con menos profundidad), ya no se vuelve a entrar.
+        home = os.path.expanduser("~")
+        return [(downloads_dir(), 2), (home, 2), ("/opt", 1), ("/usr/local", 1)]
     roots = []
     for letter in "CDEFG":
         roots.append((f"{letter}:\\servidores", 2))
@@ -1716,6 +1723,12 @@ def find_tomcat_dirs(roots, limit=6000):
 def detect_tomcats():
     """Todos los Tomcat de la PC: los servicios primero y luego las carpetas sueltas (portables)."""
     found, seen = [], set()
+    if not WINDOWS:
+        for d in find_tomcat_dirs(search_roots()):
+            if norm_path(d) not in seen and l_runnable(d):
+                seen.add(norm_path(d))
+                found.append({"dir": d})
+        return found
     for svc, d in w_tomcat_services():
         if norm_path(d) not in seen:
             seen.add(norm_path(d))
@@ -1761,6 +1774,8 @@ def register_tomcats(found):
         added.append(inst)
     if added or changed or not os.path.exists(CONF):
         save_instances(insts)
+    if added and not WINDOWS:
+        ensure_units(added)
     return added
 
 
@@ -1769,22 +1784,127 @@ def unregister(iid):
     rest = [i for i in insts if i["id"] != iid]
     if len(rest) == len(insts):
         return False
+    if not WINDOWS:                                 # su servicio de usuario se va con él (Tomcat se detiene)
+        remove_unit(next(i for i in insts if i["id"] == iid))
     save_instances(rest)
     return True
 
 
+# ------------------------------------------------ Linux: un servicio de systemd de usuario por Tomcat
+def unit_dir():
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "systemd", "user")
+
+
+def unit_path(inst):
+    return os.path.join(unit_dir(), unit(inst))
+
+
+def unit_text(inst):
+    """El mismo servicio que crea install.sh: Tomcat en primer plano, como tu usuario."""
+    d = inst["dir"]
+    return (f"[Unit]\nDescription=Apache Tomcat {inst['id']} ({d}) — gestionado por Tomcat Control\n"
+            f"After=network.target\n\n[Service]\nType=simple\nEnvironment=CATALINA_HOME={d}\n"
+            f"Environment=CATALINA_BASE={d}\nExecStart={d}/bin/catalina.sh run\nSuccessExitStatus=143\n"
+            f"Restart=on-failure\nTimeoutStopSec=30\n\n[Install]\nWantedBy=default.target\n")
+
+
+def l_runnable(d):
+    """En Linux Tomcat se inicia con bin/catalina.sh: sin ese archivo no se puede manejar."""
+    return is_tomcat_dir(d) and os.path.isfile(os.path.join(d, "bin", "catalina.sh"))
+
+
+def l_write_problem(d):
+    """Aviso si tu usuario no puede escribir donde Tomcat escribe al iniciar (logs, work, temp)."""
+    for sub in ("logs", "work", "temp"):
+        p = os.path.join(d, sub)
+        if os.path.exists(p) and not os.access(p, os.W_OK):
+            import getpass
+            return (f"Tu usuario no puede escribir en {p}: Tomcat no va a poder iniciar.\n"
+                    f"Arréglalo con: sudo chown -R {getpass.getuser()}: \"{d}\"")
+    if not os.path.exists(os.path.join(d, "logs")) and not os.access(d, os.W_OK):
+        return f"Tu usuario no puede escribir en {d}: Tomcat no va a poder iniciar."
+    return ""
+
+
+DISTRO_ROOT = "/usr/share"          # donde los paquetes de la distro ponen Tomcat (tomcat10 de Arch…)
+
+
+def distro_tomcats():
+    """Tomcat de los paquetes de la distribución (tomcat10 de Arch, por ejemplo): servicios del sistema."""
+    import glob
+    return sorted(os.path.basename(d) for d in glob.glob(os.path.join(DISTRO_ROOT, "tomcat[0-9]*"))
+                  if is_tomcat_dir(d))
+
+
+def is_distro_dir(d):
+    real = os.path.realpath(d)
+    return os.path.dirname(real) == os.path.realpath(DISTRO_ROOT) and \
+        re.fullmatch(r"tomcat\d+", os.path.basename(real)) is not None
+
+
+def ensure_units(insts=None):
+    """Crea el servicio de usuario de cada Tomcat de la lista que no lo tenga (al registrarlo desde la app o
+    si se instaló con el paquete de AUR, que no puede escribir en tu carpeta). Devuelve los creados."""
+    if WINDOWS:
+        return []
+    created = []
+    for inst in load_instances() if insts is None else insts:
+        path = unit_path(inst)
+        if os.path.exists(path) or not os.path.isdir(inst["dir"]):
+            continue
+        try:
+            os.makedirs(unit_dir(), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(unit_text(inst))
+            os.replace(path + ".tmp", path)
+        except OSError:
+            continue
+        for sh in ("catalina.sh", "startup.sh", "shutdown.sh", "setclasspath.sh"):
+            sp = os.path.join(inst["dir"], "bin", sh)
+            try:
+                if os.path.isfile(sp) and not os.access(sp, os.X_OK):
+                    os.chmod(sp, os.stat(sp).st_mode | 0o111)    # el .zip de Apache no guarda el permiso
+            except OSError:
+                pass
+        created.append(inst)
+    if created:
+        run(["systemctl", "--user", "daemon-reload"], timeout=30)
+    return created
+
+
+def remove_unit(inst):
+    path = unit_path(inst)
+    run(["systemctl", "--user", "disable", "--now", unit(inst)], timeout=60)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    run(["systemctl", "--user", "daemon-reload"], timeout=30)
+
+
 def add_tomcat_dir(d):
     """Registra una carpeta elegida a mano. Si es la de un servicio, la marca como servicio."""
-    d = os.path.normpath(d)
+    d = os.path.normpath(os.path.abspath(os.path.expanduser(d)))
+    if not WINDOWS and is_distro_dir(d):
+        return False, (f"{d} es el Tomcat de los paquetes de tu distribución: funciona como servicio del sistema "
+                       f"(sudo systemctl start {os.path.basename(os.path.realpath(d))}) y no se maneja desde aquí. "
+                       "Tomcat Control maneja los que descargas de tomcat.apache.org en una carpeta.")
     if not is_tomcat_dir(d):
-        return False, f"{d} no parece una carpeta de Tomcat (falta conf\\server.xml o lib\\catalina.jar)."
+        return False, (f"{d} no parece una carpeta de Tomcat (falta conf\\server.xml o lib\\catalina.jar)."
+                       if WINDOWS else f"{d} no parece una carpeta de Tomcat (falta conf/server.xml o "
+                                       "lib/catalina.jar).")
+    if not WINDOWS and not l_runnable(d):
+        return False, f"{d} no trae bin/catalina.sh: así no se puede iniciar en Linux."
     svc = next((s for s, sd in (w_tomcat_services() if WINDOWS else []) if norm_path(sd) == norm_path(d)), None)
     before = {norm_path(i["dir"]) for i in load_instances()}
     added = register_tomcats([{"dir": d, "service": svc} if svc else {"dir": d}])
+    ensure_units()                                  # Linux: si ya estaba pero le faltaba el servicio
     if not added and norm_path(d) in before:
         return True, f"{d} ya estaba en la lista."
     inst = added[0] if added else None
-    return True, (f"Agregado: Tomcat {inst['id']}" + (f" (servicio {svc})" if svc else "")) if inst else "Listo."
+    msg = (f"Agregado: Tomcat {inst['id']}" + (f" (servicio {svc})" if svc else "")) if inst else "Listo."
+    warn = "" if WINDOWS else l_write_problem(d)
+    return True, msg + (f"\n\n{warn}" if warn else "")
 
 
 # ==================================================================================
@@ -1795,13 +1915,11 @@ STATE_TEXT = {"active": "ACTIVO", "starting": "INICIANDO", "stopping": "DETENIEN
 
 
 def cli_windows_list(args):
-    """buscar | agregar CARPETA | quitar ID (solo Windows: en Linux eso lo hace install.sh)."""
+    """buscar | agregar CARPETA | quitar ID."""
     cmd = args[0]
-    if not WINDOWS:
-        print("En Linux las instalaciones se registran con install.sh.")
-        return 1
     if cmd in ("buscar", "detect"):
-        print("Buscando Tomcat en esta PC (servicios y carpetas)…")
+        print("Buscando Tomcat en esta PC (servicios y carpetas)…" if WINDOWS else
+              "Buscando Tomcat en tu carpeta personal, Descargas, /opt y /usr/local…")
         found = detect_tomcats()
         added = register_tomcats(found)
         for i in load_instances():
@@ -1822,7 +1940,8 @@ def cli_windows_list(args):
         print("Uso: tomcat-control quitar ID")
         return 1
     if unregister(args[1]):
-        print(f"Tomcat {args[1]} ya no está en la lista (no se borró nada de la carpeta).")
+        print(f"Tomcat {args[1]} ya no está en la lista (no se borró nada de la carpeta)." +
+              ("" if WINDOWS else " Si estaba iniciado, se detuvo."))
         return 0
     print(f"No hay ningún Tomcat con el ID {args[1]}.")
     return 1
@@ -1832,13 +1951,13 @@ def cli(args):
     if args[0] in ("buscar", "detect", "agregar", "add", "quitar", "remove"):
         return cli_windows_list(args)
     insts = load_instances()
-    if not insts and WINDOWS:
+    if not insts and (WINDOWS or not os.path.exists(CONF)):
         register_tomcats(detect_tomcats())          # primera vez: buscarlos solo
         insts = load_instances()
+    ensure_units(insts)
     if not insts:
-        print("No hay ninguna instalación de Tomcat registrada. " +
-              ("Agrégala con: tomcat-control agregar CARPETA" if WINDOWS else
-               "Ejecuta install.sh para registrar una."))
+        print("No hay ninguna instalación de Tomcat registrada. Búscalas con: tomcat-control buscar\n"
+              "o agrega una carpeta con: tomcat-control agregar CARPETA")
         return 1
     if args[0] == "list" or (args[0] == "status" and len(insts) > 1):
         for i in insts:
@@ -1893,8 +2012,8 @@ USAGE = ("Uso: tomcat-control [ID] start|stop|restart|status|logs|enable|disable
          "     tomcat-control [ID] deploy ARCHIVO.war [--nombre N] [--reemplazar] [--sin-convertir] [--forzar]"
          " [--sin-esperar]\n"
          "     tomcat-control [ID] undeploy NOMBRE\n"
-         "     tomcat-control [ID] javaee [HERRAMIENTA.jar]") + (
-         "\n     tomcat-control buscar | agregar CARPETA | quitar ID | [ID] permitir" if WINDOWS else "")
+         "     tomcat-control [ID] javaee [HERRAMIENTA.jar]\n"
+         "     tomcat-control buscar | agregar CARPETA | quitar ID") + (" | [ID] permitir" if WINDOWS else "")
 
 
 def apps_text(inst):
@@ -2132,8 +2251,8 @@ def log_errors_to_file():
 # ==================================================================================
 def gui():
     from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
-    from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QLinearGradient,
-                               QPainter, QPixmap)
+    from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QPainter,
+                               QPainterPath, QPen, QPixmap, QPolygonF)
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox,
                                    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -2168,8 +2287,7 @@ def gui():
         return 0
 
     MONO = "Consolas" if WINDOWS else "monospace"
-    NO_INST = ("No encontré Tomcat. Usa el botón ⋯ → «Agregar carpeta de Tomcat…»." if WINDOWS else
-               "No hay instalaciones registradas. Ejecuta install.sh para agregar Tomcat.")
+    NO_INST = "No encontré Tomcat. Usa el botón ⋯ → «Agregar carpeta de Tomcat…»."
     try:                                        # botones de los diálogos de Qt en el idioma de la PC
         from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
         qt_tr = QTranslator(app)
@@ -2225,25 +2343,37 @@ def gui():
                                                                    "windows")):
                 if d and os.path.isfile(os.path.join(d, "tomcat-control.ico")):
                     return QIcon(os.path.join(d, "tomcat-control.ico"))
-        return QIcon(logo_pixmap(64))
+        icon = QIcon()
+        for size in (16, 22, 24, 32, 48, 64, 128, 256):          # cada tamaño dibujado: nítido en la bandeja
+            icon.addPixmap(logo_pixmap(size))
+        return icon
 
     def logo_pixmap(size):
+        """El logo (un servidor con orejas de gato), dibujado: igual a tomcat-control.svg, sin archivos."""
         pm = QPixmap(size, size)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
-        g = QLinearGradient(0, 0, 0, size)
-        g.setColorAt(0, QColor("#f08a45"))
-        g.setColorAt(1, QColor("#d9651f"))
-        p.setBrush(g)
+        p.scale(size / 256, size / 256)
+        dark, orange, green = QColor("#2b3440"), QColor("#f29a2e"), QColor("#5fd38a")
+        p.setPen(QPen(QColor("#4f5d70"), 5))
+        p.setBrush(dark)
+        p.drawRoundedRect(QRectF(10, 10, 236, 236), 50, 50)
         p.setPen(Qt.NoPen)
-        p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.26, size * 0.26)
-        p.setBrush(QColor(255, 255, 255, 235))
-        for i in range(3):
-            p.drawRoundedRect(QRectF(size * 0.22, size * (0.2 + i * 0.22), size * 0.56, size * 0.16), 3, 3)
-        p.setBrush(QColor("#d9651f"))
-        for i in range(3):
-            p.drawEllipse(QPointF(size * 0.33, size * (0.28 + i * 0.22)), size * 0.035, size * 0.035)
+        p.setBrush(orange)
+        for pts in (((60, 92), (76, 44), (106, 80)), ((196, 92), (180, 44), (150, 80))):     # orejas
+            path = QPainterPath()
+            path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+            p.drawPath(path)
+        for y in (76, 146):                                                                    # dos bandejas
+            p.drawRoundedRect(QRectF(52, y, 152, 60), 14, 14)
+        for y, on in ((106, True), (176, False)):
+            p.setBrush(dark)
+            p.drawEllipse(QPointF(80, y), 9, 9)
+            p.setBrush(green if on else dark)                                                  # luz de encendido
+            p.drawEllipse(QPointF(110, y), 9, 9)
+            p.setBrush(dark)
+            p.drawRoundedRect(QRectF(134, y - 6, 50, 12), 6, 6)
         p.end()
         return pm
 
@@ -2736,11 +2866,12 @@ def gui():
             self.settings.setValue("version", APP_VERSION)          # la última versión que se abrió
             self.setWindowTitle(APP_NAME)
             self.setWindowIcon(app_icon())
-            if WINDOWS and not os.path.exists(CONF):
+            if not os.path.exists(CONF):
                 try:
                     register_tomcats(detect_tomcats())      # primera vez: buscarlos solo
                 except OSError:
                     pass
+            ensure_units()                                  # Linux: instalado con el paquete de AUR
             self.instances = load_instances()
             self.states = {}
             self.pending = {}            # id -> (acción, momento) mientras inicia/detiene
@@ -2778,16 +2909,15 @@ def gui():
                 self.cb.setCurrentIndex(self.cb.findData(last))
             self.cb.currentIndexChanged.connect(self.on_select)
             head.addWidget(self.cb)
-            self.b_more = None
-            if WINDOWS:
-                self.b_more = QPushButton("⋯")
-                self.b_more.setObjectName("small")
-                self.b_more.setToolTip("Buscar, agregar o quitar Tomcat y permisos")
-                self.b_more.setAccessibleName("Más opciones: buscar, agregar o quitar Tomcat y permisos")
-                self.more_menu = QMenu(self)
-                self.more_menu.aboutToShow.connect(self.fill_more)
-                self.b_more.setMenu(self.more_menu)
-                head.addWidget(self.b_more)
+            self.b_more = QPushButton("⋯")
+            self.b_more.setObjectName("small")
+            more = "buscar, agregar o quitar Tomcat" + (" y permisos" if WINDOWS else "")
+            self.b_more.setToolTip(more[0].upper() + more[1:])
+            self.b_more.setAccessibleName("Más opciones: " + more)
+            self.more_menu = QMenu(self)
+            self.more_menu.aboutToShow.connect(self.fill_more)
+            self.b_more.setMenu(self.more_menu)
+            head.addWidget(self.b_more)
             v.addLayout(head)
 
             card = QFrame()
@@ -3155,7 +3285,7 @@ def gui():
                 set_enabled(inst, on)
             self.refresh_ui()
 
-        # ---- Windows: buscar, agregar y quitar Tomcat; permisos
+        # ---- buscar, agregar y quitar Tomcat; permisos (Windows)
         def fill_more(self):
             m = self.more_menu
             m.clear()
@@ -3164,6 +3294,7 @@ def gui():
             inst = self.current()
             if inst:
                 m.addAction(f"Quitar «Tomcat {inst['id']}» de la lista").triggered.connect(self.remove_tomcat)
+            if inst and WINDOWS:
                 m.addSeparator()
                 a = m.addAction("Permitir sin pedir permiso de administrador")
                 need = needs_permit(inst)
@@ -3207,12 +3338,18 @@ def gui():
                 return
             self.reload_instances(select=added[0]["id"] if added else None)
             if added:
-                self.info("Encontré:\n\n" + "\n".join(
+                text = "Encontré:\n\n" + "\n".join(
                     f"  Tomcat {i['id']}" + (f" (servicio {i['service']})" if i.get("service") else " (portable)") +
-                    f"\n      {i['dir']}" for i in added))
+                    f"\n      {i['dir']}" for i in added)
+                probs = [] if WINDOWS else [p for p in (l_write_problem(i["dir"]) for i in added) if p]
+                (self.warn if probs else self.info)(text + "".join(f"\n\n{p}" for p in probs))
             else:
+                distro = [] if WINDOWS else distro_tomcats()
                 self.info("No encontré Tomcat nuevos." + ("" if self.instances else
-                          "\nSi está en otra carpeta, usa «Agregar carpeta de Tomcat…»."))
+                          "\nSi está en otra carpeta, usa «Agregar carpeta de Tomcat…».") +
+                          (f"\n\nEl Tomcat que instalaste con los paquetes de tu distribución ({', '.join(distro)}) "
+                           "funciona como servicio del sistema y no se maneja desde aquí. Tomcat Control maneja "
+                           "los que descargas de tomcat.apache.org en una carpeta." if distro else ""))
 
         def add_tomcat(self):
             d = QFileDialog.getExistingDirectory(self, "Elegir la carpeta de Tomcat (la que tiene bin, conf y lib)",
@@ -3225,15 +3362,22 @@ def gui():
                 return
             match = next((i for i in load_instances() if norm_path(i["dir"]) == norm_path(d)), None)
             self.reload_instances(select=match["id"] if match else None)
-            self.info(msg)
+            (self.warn if not WINDOWS and l_write_problem(d) else self.info)(msg)
 
         def remove_tomcat(self):
             inst = self.current()
             if inst and self.ask("Quitar de la lista",
-                                 f"¿Quitar «Tomcat {inst['id']}» de Tomcat Control?\n\n{inst['dir']}\n\n"
-                                 "No se borra nada: la carpeta y el servicio quedan como están. "
+                                 f"¿Quitar «Tomcat {inst['id']}» de Tomcat Control?\n\n{inst['dir']}\n\n" +
+                                 ("No se borra nada: la carpeta y el servicio quedan como están. " if WINDOWS else
+                                  "Si está iniciado, se detiene. No se borra nada de la carpeta. ") +
                                  "Lo puedes volver a agregar cuando quieras.", "Quitar"):
-                unregister(inst["id"])
+                if not WINDOWS:
+                    QApplication.setOverrideCursor(Qt.WaitCursor)       # detenerlo puede tardar unos segundos
+                try:
+                    unregister(inst["id"])
+                finally:
+                    if not WINDOWS:
+                        QApplication.restoreOverrideCursor()
                 self.reload_instances()
 
         def permit(self):

@@ -619,9 +619,6 @@ def test_terminal_primera_vez_busca_sola(win, monkeypatch, capsys):
     assert "9.0.122" in out and "DETENIDO" in out and "(servicio Tomcat9)" in out
 
 
-def test_terminal_buscar_en_linux(monkeypatch, capsys):
-    monkeypatch.setattr(tc, "WINDOWS", False)
-    assert tc.cli(["buscar"]) == 1 and "install.sh" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------ Windows de verdad

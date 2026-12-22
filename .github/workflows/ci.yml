@@ -1,6 +1,7 @@
 # Pruebas automáticas en cada cambio a master y en cada pull request.
 # Dos entornos, como los usa la gente: Python con PySide6 de pip (venv, como hace install.sh cuando la
-# distro no lo trae) y Python del sistema con los paquetes de la distro (Arch, como CachyOS).
+# distro no lo trae) y Python del sistema con los paquetes de la distro (Arch, como CachyOS), donde además
+# se arma el paquete de AUR con makepkg, se instala y se abre.
 # Y Tomcat 9 y 11 oficiales de Apache, de verdad: desplegar, convertir apps viejas, reemplazar y eliminar.
 # Y Windows 10 y 11 (Server 2022 y 2025): Tomcat 9 como servicio en C:\servidores y Tomcat 11 portable en el
 # Escritorio, con JDK 17; se arman el instalador y el portable, se prueban y quedan para descargar.
@@ -43,13 +44,13 @@ jobs:
 
       - name: Sintaxis y errores comunes (Python)
         run: |
-          python -m py_compile tomcat_control.py tests/*.py windows/build.py
+          python -W error::SyntaxWarning -m py_compile tomcat_control.py tests/*.py windows/build.py
           python -m pyflakes tomcat_control.py tests/*.py windows/build.py
 
       - name: Scripts de shell (bash -n y shellcheck)
         run: |
-          for f in install.sh uninstall.sh tests/smoke.sh tests/integration-tomcat.sh; do bash -n "$f"; done
-          shellcheck -S warning install.sh uninstall.sh tests/smoke.sh tests/integration-tomcat.sh
+          for f in install.sh uninstall.sh tests/smoke.sh tests/integration-tomcat.sh scripts/*.sh; do bash -n "$f"; done
+          shellcheck -S warning install.sh uninstall.sh tests/smoke.sh tests/integration-tomcat.sh scripts/*.sh
 
       - name: Plantillas de issues
         run: |
@@ -78,7 +79,7 @@ jobs:
       image: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     steps:
       - name: Paquetes de la distro
-        run: pacman -Syu --noconfirm --needed pyside6 python-pytest iproute2 procps-ng
+        run: pacman -Syu --noconfirm --needed pyside6 python-pytest iproute2 procps-ng base-devel git desktop-file-utils
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,6 +95,27 @@ jobs:
 
       - name: Arranque sin pantalla
         run: tests/smoke.sh python tomcat_control.py
+
+      - name: Paquete de AUR (makepkg, instalar y abrir)
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          version="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' tomcat_control.py)"
+          useradd -m armador
+          mkdir -p /tmp/pkg
+          git archive --format=tar.gz --prefix="tomcat-control-$version/" -o "/tmp/pkg/tomcat-control-$version.tar.gz" HEAD
+          sum="$(sha256sum "/tmp/pkg/tomcat-control-$version.tar.gz" | cut -d' ' -f1)"
+          scripts/render-pkgbuild.sh "$version" "$sum" /tmp/pkg/PKGBUILD      # lo mismo que hace el Release
+          # el código de este commit en vez del de GitHub (que se publica recién con el release)
+          sed -i "s|^source=.*|source=(\"tomcat-control-$version.tar.gz\")|" /tmp/pkg/PKGBUILD
+          chown -R armador: /tmp/pkg
+          su armador -c "cd /tmp/pkg && makepkg --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          cat /tmp/pkg/.SRCINFO
+          pacman -U --noconfirm /tmp/pkg/tomcat-control-*.pkg.tar.zst
+          pacman -Ql tomcat-control
+          desktop-file-validate /usr/share/applications/tomcat-control.desktop
+          test "$(tomcat-control --version)" = "Tomcat Control $version"
+          tests/smoke.sh tomcat-control
 
   tomcat:
     name: Tomcat ${{ matrix.version }} de verdad
