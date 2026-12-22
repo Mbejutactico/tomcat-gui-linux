@@ -469,15 +469,15 @@ def test_registro_desde_la_marca(tmp_path):
     inst = {"id": "x", "dir": str(tmp_path)}
     (tmp_path / "logs").mkdir()
     log = tmp_path / "logs" / "catalina.2026-12-22.log"
-    log.write_text("linea vieja\n")
+    log.write_bytes(b"linea vieja\n")             # en binario, como escribe Tomcat (Windows pondría \r\n)
     mark = tc.log_mark(inst)
     assert mark == (str(log), len("linea vieja\n"))
-    with open(log, "a") as f:
-        f.write("linea nueva\n")
+    with open(log, "ab") as f:
+        f.write(b"linea nueva\n")
     assert tc.read_log_since(inst, mark) == "linea nueva\n"
     # Pasa la medianoche: se lee lo que faltaba del de ayer y el de hoy desde el principio
     nuevo = tmp_path / "logs" / "catalina.2026-12-23.log"
-    nuevo.write_text("de hoy\n")
+    nuevo.write_bytes(b"de hoy\n")
     os.utime(nuevo, (os.path.getmtime(log) + 10,) * 2)
     assert tc.read_log_since(inst, mark) == "linea nueva\nde hoy\n"
     assert tc.log_mark({"id": "y", "dir": str(tmp_path / "nada")}) == (None, 0)
