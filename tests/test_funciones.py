@@ -8,6 +8,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tomcat_control as tc                                # noqa: E402
 
+pytestmark = pytest.mark.skipif(tc.WINDOWS, reason="Linux (systemd); Windows se prueba en test_windows*.py")
+
 
 def tomcat(tmp_path, server_xml):
     d = tmp_path / "apache-tomcat"

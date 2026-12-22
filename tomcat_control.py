@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tomcat Control — ver el estado, iniciar y detener Apache Tomcat en Linux.
+Tomcat Control — ver el estado, iniciar y detener Apache Tomcat en Linux y en Windows 10/11.
 Proyecto no oficial, sin relación con la Apache Software Foundation.
 https://github.com/Mbejutactico/tomcat-gui-linux
 
@@ -14,6 +14,11 @@ Uso en terminal:
   tomcat-control [ID] deploy ARCHIVO.war [--nombre N] [--reemplazar] [--sin-convertir] [--forzar] [--sin-esperar]
   tomcat-control [ID] undeploy NOMBRE    manda una aplicación a la papelera
   tomcat-control [ID] javaee [HERRAMIENTA.jar]   prepara webapps-javaee (Tomcat 10+) y su herramienta
+Solo en Windows:
+  tomcat-control buscar                  busca Tomcat en la PC (servicios y carpetas) y los registra
+  tomcat-control agregar CARPETA         registra un Tomcat a mano
+  tomcat-control quitar ID               lo saca de la lista (no borra nada)
+  tomcat-control [ID] permitir           (servicio) iniciar y detener sin pedir permiso de administrador
 """
 import os
 import re
@@ -22,14 +27,35 @@ import sys
 import time
 
 NCPU = os.cpu_count() or 1
+WINDOWS = sys.platform == "win32"
+FROZEN = bool(getattr(sys, "frozen", False))            # armado con PyInstaller (.exe)
 
 APP_NAME = "Tomcat Control"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 APP_URL = "https://github.com/Mbejutactico/tomcat-gui-linux"
-CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                    "tomcat-control", "instances.conf")
-SERVER_NAME = f"tomcat-control-{os.getuid()}"
-CLK_TCK = os.sysconf("SC_CLK_TCK")
+
+
+def data_dir():
+    """Dónde guarda su configuración. En Windows: %APPDATA%\\Tomcat Control, o la carpeta «datos» junto
+    al .exe en la versión portable (la que trae portable.txt)."""
+    if os.environ.get("TOMCAT_CONTROL_HOME"):
+        return os.environ["TOMCAT_CONTROL_HOME"]
+    if WINDOWS:
+        if FROZEN and os.path.exists(os.path.join(os.path.dirname(sys.executable), "portable.txt")):
+            return os.path.join(os.path.dirname(sys.executable), "datos")
+        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "tomcat-control")
+
+
+CONF = os.path.join(data_dir(), "instances.conf")
+if WINDOWS:
+    import getpass
+    SERVER_NAME = "tomcat-control-" + re.sub(r"[^A-Za-z0-9_.-]", "_", getpass.getuser())
+    CLK_TCK = 100
+else:
+    SERVER_NAME = f"tomcat-control-{os.getuid()}"
+    CLK_TCK = os.sysconf("SC_CLK_TCK")
+NO_WINDOW = 0x08000000 if WINDOWS else 0                   # CREATE_NO_WINDOW: sin ventana negra de consola
 
 
 # ==================================================================================
@@ -37,8 +63,9 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 # ==================================================================================
 def run(cmd, timeout=10):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return r.returncode, r.stdout.strip()
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                           creationflags=NO_WINDOW, stdin=subprocess.DEVNULL)
+        return r.returncode, (r.stdout or "").strip()
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
 
@@ -47,9 +74,12 @@ def load_instances():
     out = []
     try:
         for line in open(CONF, encoding="utf-8", errors="replace"):
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) == 2 and parts[0] and not parts[0].startswith("#"):
-                out.append({"id": parts[0], "dir": parts[1]})
+            parts = line.rstrip("\r\n").split("\t")
+            if len(parts) in (2, 3) and parts[0] and parts[1] and not parts[0].startswith("#"):
+                inst = {"id": parts[0], "dir": parts[1]}
+                if len(parts) == 3 and parts[2]:
+                    inst["service"] = parts[2]          # Windows: Tomcat instalado como servicio
+                out.append(inst)
     except OSError:
         pass
     return out
@@ -77,11 +107,15 @@ def port_of(inst):
 
 
 def listening(port):
+    if WINDOWS:
+        return w_listening(port)
     code, out = run(["ss", "-ltnH", f"sport = :{port}"])
     return code == 0 and bool(out)
 
 
 def manual_pid(inst):
+    if WINDOWS:
+        return w_java_pid(inst)
     # "--": el patrón empieza con "-D" y pgrep lo tomaría como una opción
     code, out = run(["pgrep", "-f", "--", f"-Dcatalina\\.base={re.escape(inst['dir'])}( |$)"])
     return int(out.split()[0]) if code == 0 and out else None
@@ -89,6 +123,8 @@ def manual_pid(inst):
 
 def status(inst):
     """Estado de una instalación: active | starting | manual | failed | stopped (+ pid, port)."""
+    if WINDOWS:
+        return w_status(inst)
     port = port_of(inst)
     code, out = run(["systemctl", "--user", "show", unit(inst), "-p", "ActiveState", "-p", "MainPID", "--value"])
     lines = (out.splitlines() + ["", ""])[:2] if code == 0 else ["", ""]
@@ -108,14 +144,22 @@ def is_running(st):
 
 
 def enabled(inst):
+    if WINDOWS:
+        return w_enabled(inst)
     return run(["systemctl", "--user", "is-enabled", "--quiet", unit(inst)])[0] == 0
 
 
 def set_enabled(inst, on):
-    run(["systemctl", "--user", "enable" if on else "disable", unit(inst)])
+    """Iniciar (o no) este Tomcat al encender la PC. Devuelve (ok, mensaje)."""
+    if WINDOWS:
+        return w_set_enabled(inst, on)
+    code, _ = run(["systemctl", "--user", "enable" if on else "disable", unit(inst)])
+    return code == 0, ""
 
 
 def start(inst, wait=False):
+    if WINDOWS:
+        return w_start(inst, wait)
     st = status(inst)
     if st["state"] == "manual":
         stop(inst)
@@ -134,6 +178,8 @@ def start(inst, wait=False):
 
 
 def stop(inst, wait=False):
+    if WINDOWS:
+        return w_stop(inst, wait)
     st = status(inst)
     if st["state"] == "manual":
         subprocess.Popen([os.path.join(inst["dir"], "bin", "shutdown.sh")],
@@ -153,6 +199,8 @@ def restart(inst, wait=False):
 
 
 def logs(inst, lines=300):
+    if WINDOWS:
+        return w_logs(inst, lines)
     out = run(["journalctl", "--user", "-u", unit(inst), "-n", str(lines), "--no-pager", "-o", "short-iso"])[1]
     cat = os.path.join(inst["dir"], "logs", "catalina.out")
     if os.path.exists(cat):
@@ -442,6 +490,8 @@ def trash(path):
     import urllib.parse
     if not os.path.lexists(path):
         return
+    if WINDOWS and os.environ.get("TOMCAT_CONTROL_TRASH") != "xdg":
+        return w_recycle(path)
     if os.environ.get("TOMCAT_CONTROL_TRASH") != "xdg" and shutil.which("gio"):
         try:
             if subprocess.run(["gio", "trash", "--", path], capture_output=True, timeout=60).returncode == 0 \
@@ -453,7 +503,7 @@ def trash(path):
     files, info = os.path.join(data, "Trash", "files"), os.path.join(data, "Trash", "info")
     os.makedirs(files, exist_ok=True)
     os.makedirs(info, exist_ok=True)
-    base, n = os.path.basename(path.rstrip("/")), 1
+    base, n = os.path.basename(path.rstrip("/" + os.sep)), 1
     name = base
     while True:
         try:
@@ -533,7 +583,7 @@ def deploy(inst, src, name=None, legacy=False, replace=False):
             os.unlink(tmp)
         except OSError:
             pass
-        return False, f"No pude copiar el WAR: {e.strerror or e}", {}
+        return False, f"No pude copiar el WAR: {e.strerror or e}{perm_hint(e, inst)}", {}
     return True, dest, {"name": name, "path": context_path(name), "war": dest, "legacy": legacy,
                         "replaced": replaced, "converted": os.path.join(hc["app_base"], name + ".war")}
 
@@ -602,6 +652,13 @@ def read_log_since(inst, mark):
     return out
 
 
+def _path_in(path, msg):
+    """¿Aparece [ruta] en el mensaje? En Windows sin importar mayúsculas ni el tipo de barra."""
+    if WINDOWS:
+        return f"[{path}]".replace("/", "\\").lower() in msg.replace("/", "\\").lower()
+    return f"[{path}]" in msg
+
+
 def deploy_progress(text, war, ctx, legacy=False):
     """Interpreta el registro desde que se copió el WAR (sirve con Tomcat en cualquier idioma: se fija en
     las clases que escriben cada línea y en la ruta del WAR, no en el texto traducido).
@@ -614,7 +671,7 @@ def deploy_progress(text, war, ctx, legacy=False):
         level, th, src, msg = m.groups()
         if legacy and src.endswith("HostConfig.migrateLegacyApp") and state == "waiting":
             return "migration-failed"
-        if src.endswith("HostConfig.deployWAR") and f"[{war}]" in msg:
+        if src.endswith("HostConfig.deployWAR") and _path_in(war, msg):
             if state == "waiting":
                 state, thread, failed = "deploying", th, False
             else:
@@ -629,9 +686,11 @@ def deploy_progress(text, war, ctx, legacy=False):
 _BOOT = None
 
 
-def proc_info(pid):
+def proc_info(pid, inst=None):
     """Memoria (MB), tiempo de CPU (s), segundos encendido y versión de Java del proceso."""
     global _BOOT
+    if WINDOWS:
+        return w_proc_info(pid, inst)
     try:
         if _BOOT is None:
             _BOOT = next(float(line.split()[1]) for line in open("/proc/stat") if line.startswith("btime"))
@@ -652,6 +711,9 @@ def proc_info(pid):
 
 
 def java_version():
+    if WINDOWS:
+        homes = java_homes()
+        return str(homes[0][0]) if homes else ""
     try:
         out = subprocess.run(["java", "-version"], capture_output=True, text=True, timeout=10).stderr
     except (OSError, subprocess.TimeoutExpired):
@@ -686,21 +748,1103 @@ def human_time(sec):
 
 
 # ==================================================================================
+#  Windows: servicios, Tomcat portable, Java, papelera de reciclaje y permisos
+# ==================================================================================
+ERROR_ACCESS_DENIED = 5
+ERROR_CANCELLED = 1223            # la persona dijo «No» en el aviso de permiso (UAC)
+ERROR_TIMEOUT = 1460
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_PREFIX = "Tomcat Control - "
+ADMIN_HWND = 0                    # ventana dueña del aviso de UAC (la pone la interfaz)
+ELEVATIONS = 0                    # cuántas veces se pidió permiso de administrador
+_SVC_RE = re.compile(r"^[A-Za-z0-9_.\- ]{1,80}$")
+_SID_RE = re.compile(r"^S-1-\d+(?:-\d+)+$")
+_SVC_BIN = re.compile(r'^\s*"?(.+?)\\bin\\(?:tomcat\d*|prunsrv)\.exe"?(?:\s|$)', re.I)
+SERVICE_ACE = "CCLCRPWPLORC"      # consultar, iniciar, detener y ver el estado; nunca cambiar el servicio
+JAVA_VENDORS = ("Java", "Eclipse Adoptium", "Eclipse Foundation", "AdoptOpenJDK", "Microsoft", "Zulu",
+                "Amazon Corretto", "BellSoft", "Semeru", "OpenJDK", "RedHat", "ojdkbuild")
+SCAN_SKIP = {"windows", "program files", "program files (x86)", "programdata", "users", "appdata",
+             "node_modules", "system volume information", "recovery", "perflogs", "msocache", "intel",
+             "amd", "nvidia", "onedrivetemp", "windows.old", "$windows.~bt", "$windows.~ws"}
+
+
+def norm_path(p):
+    return os.path.normcase(os.path.normpath(os.path.abspath(p)))
+
+
+def short_path(p):
+    """Ruta para mostrar: en Linux con ~ en vez de la carpeta personal; en Windows completa."""
+    if WINDOWS:
+        return p
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+
+
+def downloads_dir():
+    if WINDOWS:
+        d = known_folder("Downloads")
+        if d and os.path.isdir(d):
+            return d
+    for name in ("Descargas", "Downloads"):
+        d = os.path.join(os.path.expanduser("~"), name)
+        if os.path.isdir(d):
+            return d
+    return os.path.expanduser("~")
+
+
+def perm_hint(e, inst=None):
+    """Qué hacer cuando Windows no deja escribir en la carpeta de Tomcat."""
+    if WINDOWS and isinstance(e, PermissionError):
+        return ("\n\nTu usuario no puede escribir en esa carpeta. En Tomcat Control: menú ⋯ → "
+                "«Permitir sin pedir permiso de administrador» (lo pide una sola vez).")
+    return ""
+
+
+def sysdir():
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32")
+
+
+def win_error(code):
+    """Texto del error de Windows (en el idioma de Windows) con su número."""
+    try:
+        import ctypes
+        txt = ctypes.FormatError(code).strip()
+    except (AttributeError, OSError, ValueError):
+        txt = ""
+    return f"{txt} (código {code})" if txt else f"código {code}"
+
+
+def _psutil():
+    import psutil
+    return psutil
+
+
+def w_listening(port):
+    """¿Hay algo escuchando en ese puerto? (sin conectarse: mira la tabla de conexiones de Windows)."""
+    try:
+        psutil = _psutil()
+        return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port
+                   for c in psutil.net_connections(kind="tcp"))
+    except Exception:
+        pass
+    import socket
+    for host in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, port), timeout=0.3):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def w_java_pid(inst):
+    """PID del java.exe que corre esta carpeta (con startup.bat, a mano o desde Tomcat Control)."""
+    want = norm_path(inst["dir"])
+    try:
+        procs = list(_psutil().process_iter(["name"]))
+    except Exception:
+        return None
+    for p in procs:
+        if (p.info.get("name") or "").lower() not in ("java.exe", "javaw.exe"):
+            continue
+        try:
+            args = p.cmdline()
+        except Exception:
+            continue
+        for a in args:
+            if a.lower().startswith("-dcatalina.base="):
+                if norm_path(a.split("=", 1)[1].strip().strip('"')) == want:
+                    return p.pid
+    return None
+
+
+def w_service_info(name):
+    """Estado de un servicio: status (running, stopped, start_pending…), pid y start_type; None si no existe."""
+    try:
+        s = _psutil().win_service_get(name)
+        return {"status": s.status(), "pid": s.pid() or None, "start_type": s.start_type()}
+    except Exception:
+        return None
+
+
+def w_status(inst):
+    port = port_of(inst)
+    svc = inst.get("service")
+    if svc:
+        info = w_service_info(svc)
+        if info:
+            state, pid = info["status"], info["pid"]
+            if state == "running":
+                return {"state": "active" if listening(port) else "starting", "pid": pid, "port": port}
+            if state in ("start_pending", "continue_pending"):
+                return {"state": "starting", "pid": pid, "port": port}
+            if state in ("stop_pending", "pause_pending", "paused"):
+                return {"state": "stopping", "pid": pid, "port": port}
+    pid = w_java_pid(inst)
+    if pid:
+        if svc:                                     # hay servicio, pero lo iniciaron con startup.bat
+            return {"state": "manual", "pid": pid, "port": port}
+        return {"state": "active" if listening(port) else "starting", "pid": pid, "port": port}
+    return {"state": "stopped", "pid": None, "port": port}
+
+
+def _advapi():
+    import ctypes
+    from ctypes import wintypes
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    H = wintypes.HANDLE
+    adv.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+    adv.OpenSCManagerW.restype = H
+    adv.OpenServiceW.argtypes = [H, wintypes.LPCWSTR, wintypes.DWORD]
+    adv.OpenServiceW.restype = H
+    adv.StartServiceW.argtypes = [H, wintypes.DWORD, ctypes.c_void_p]
+    adv.StartServiceW.restype = wintypes.BOOL
+    adv.ControlService.argtypes = [H, wintypes.DWORD, ctypes.c_void_p]
+    adv.ControlService.restype = wintypes.BOOL
+    adv.CloseServiceHandle.argtypes = [H]
+    adv.CloseServiceHandle.restype = wintypes.BOOL
+    return ctypes, adv
+
+
+def w_service_control(name, action):
+    """Inicia ("start"), detiene ("stop") o solo prueba ("check") un servicio con el usuario actual.
+    Devuelve 0 si se pudo, o el código de error de Windows (5 = falta permiso)."""
+    ctypes, adv = _advapi()
+    scm = adv.OpenSCManagerW(None, None, 0x0001)                     # SC_MANAGER_CONNECT
+    if not scm:
+        return ctypes.get_last_error()
+    try:
+        access = {"start": 0x0010, "stop": 0x0020, "check": 0x0030}[action]
+        h = adv.OpenServiceW(scm, name, access)
+        if not h:
+            return ctypes.get_last_error()
+        try:
+            if action == "check":
+                return 0
+            if action == "start":
+                ok = adv.StartServiceW(h, 0, None)
+            else:
+                status = (ctypes.c_byte * 64)()                          # SERVICE_STATUS
+                ok = adv.ControlService(h, 1, ctypes.byref(status))       # SERVICE_CONTROL_STOP
+            err = 0 if ok else ctypes.get_last_error()
+            return 0 if err in (1056, 1062) else err                      # ya estaba iniciado / detenido
+        finally:
+            adv.CloseServiceHandle(h)
+    finally:
+        adv.CloseServiceHandle(scm)
+
+
+def w_can_control(name):
+    """¿Este usuario puede iniciar y detener el servicio sin pedir permiso?"""
+    return w_service_control(name, "check") == 0
+
+
+def self_command():
+    """(programa, argumentos) para volver a ejecutar esta misma app."""
+    if FROZEN:
+        # el de la ventana (sin consola), aunque esto se esté ejecutando con tomcat-control.exe
+        gui_exe = os.path.join(os.path.dirname(sys.executable), "TomcatControl.exe")
+        return (gui_exe if os.path.isfile(gui_exe) else sys.executable), []
+    exe = sys.executable
+    if WINDOWS:
+        quiet = os.path.join(os.path.dirname(exe), "pythonw.exe")       # sin ventana de consola
+        if os.path.exists(quiet):
+            exe = quiet
+    return exe, [os.path.abspath(__file__)]
+
+
+def run_as_admin(args, wait=180):
+    """Ejecuta «esta app --admin ARGS» como administrador: Windows muestra su aviso de permiso (UAC).
+    Espera a que termine y devuelve su código (0 = bien; 1223 = la persona dijo que no)."""
+    global ELEVATIONS
+    import ctypes
+    from ctypes import wintypes
+
+    class SEI(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+                    ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+                    ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+    exe, pre = self_command()
+    sei = SEI()
+    sei.cbSize = ctypes.sizeof(SEI)
+    sei.fMask = 0x00000040 | 0x00000400                 # SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI
+    sei.hwnd = ADMIN_HWND or None
+    sei.lpVerb = "runas"
+    sei.lpFile = exe
+    sei.lpParameters = subprocess.list2cmdline(pre + ["--admin"] + [str(a) for a in args])
+    sei.lpDirectory = sysdir()
+    sei.nShow = 0                                       # SW_HIDE
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SEI)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    try:
+        ctypes.WinDLL("ole32").CoInitializeEx(None, 0x2 | 0x4)    # lo pide ShellExecuteEx (desde un hilo)
+    except (AttributeError, OSError):
+        pass
+    if not shell32.ShellExecuteExW(ctypes.byref(sei)):
+        return ctypes.get_last_error() or 1
+    ELEVATIONS += 1
+    if not sei.hProcess:
+        return 0
+    try:
+        if k32.WaitForSingleObject(sei.hProcess, int(wait * 1000)) != 0:
+            return ERROR_TIMEOUT
+        code = wintypes.DWORD()
+        k32.GetExitCodeProcess(sei.hProcess, ctypes.byref(code))
+        return code.value
+    finally:
+        k32.CloseHandle(sei.hProcess)
+
+
+def service_ace(sid):
+    """El permiso para ese usuario tal como lo escribe Windows. Windows abrevia algunas cuentas (el
+    Administrador integrado, S-1-5-21-…-500, queda «LA»), así que se compara con lo que él devuelve."""
+    ace = f"(A;;{SERVICE_ACE};;;{sid})"
+    if not WINDOWS:
+        return ace
+    try:
+        import ctypes
+        from ctypes import wintypes
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32")
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        to_sd = adv.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        to_sd.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                          ctypes.POINTER(wintypes.ULONG)]
+        to_sd.restype = wintypes.BOOL
+        to_text = adv.ConvertSecurityDescriptorToStringSecurityDescriptorW
+        to_text.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                            ctypes.POINTER(wintypes.ULONG)]
+        to_text.restype = wintypes.BOOL
+        sd = ctypes.c_void_p()
+        if not to_sd("D:" + ace, 1, ctypes.byref(sd), None):
+            return ace
+        try:
+            out = ctypes.c_void_p()
+            if not to_text(sd, 1, 0x4, ctypes.byref(out), None):      # DACL_SECURITY_INFORMATION
+                return ace
+            text = ctypes.wstring_at(out.value)
+            k32.LocalFree(out)
+        finally:
+            k32.LocalFree(sd)
+        m = re.search(r"\(A;;[A-Z]+;;;[^)]+\)", text)
+        return m.group(0) if m else ace
+    except (AttributeError, OSError, ValueError):
+        return ace
+
+
+def grant_sddl(sddl, sid):
+    """Agrega a los permisos del servicio (SDDL) que ese usuario pueda iniciarlo, detenerlo y consultarlo.
+    Nunca le da permiso de cambiar el servicio. None si el texto no tiene la forma esperada."""
+    ace = service_ace(sid)
+    if ace in sddl:
+        return sddl
+    depth, dacl, sacl = 0, -1, len(sddl)
+    for i, ch in enumerate(sddl):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and sddl.startswith("D:", i):
+            dacl = i
+        elif depth == 0 and sddl.startswith("S:", i) and i > dacl >= 0:
+            sacl = i
+            break
+    if dacl < 0:
+        return None
+    return sddl[:sacl] + ace + sddl[sacl:]
+
+
+def w_grant(svc, sid, dirs):
+    """(Como administrador) permisos para que ese usuario maneje el servicio y escriba en la carpeta de Tomcat."""
+    sc = os.path.join(sysdir(), "sc.exe")
+    if svc != "-":
+        code, out = run([sc, "sdshow", svc], timeout=30)
+        if code:
+            return code
+        sddl = next((ln.strip() for ln in out.splitlines() if ln.strip()[:2] in ("D:", "O:", "G:")), "")
+        new = grant_sddl(sddl, sid)
+        if not new:
+            return 1
+        if new != sddl:
+            code, _ = run([sc, "sdset", svc, new], timeout=30)
+            if code:
+                return code
+    for d in dirs:
+        if os.path.isdir(d):
+            code, _ = run([os.path.join(sysdir(), "icacls.exe"), d, "/grant", f"*{sid}:(OI)(CI)M", "/Q"],
+                          timeout=600)
+            if code:
+                return code
+    return 0
+
+
+def admin_main(args):
+    """Lo que hace la app cuando Windows la ejecuta como administrador (--admin). Solo estas operaciones."""
+    if not WINDOWS or not args:
+        return 87
+    op, rest = args[0], args[1:]
+    if op in ("start", "stop") and len(rest) == 1 and _SVC_RE.match(rest[0]):
+        return w_service_control(rest[0], op)
+    if op == "auto" and len(rest) == 2 and _SVC_RE.match(rest[0]) and rest[1] in ("on", "off"):
+        return run([os.path.join(sysdir(), "sc.exe"), "config", rest[0], "start=",
+                    "auto" if rest[1] == "on" else "demand"], timeout=30)[0]
+    if op == "permitir" and len(rest) >= 2 and (rest[0] == "-" or _SVC_RE.match(rest[0])) \
+            and _SID_RE.match(rest[1]) and all(os.path.isdir(d) and is_tomcat_dir(d) for d in rest[2:]):
+        return w_grant(rest[0], rest[1], rest[2:])
+    return 87                                                            # ERROR_INVALID_PARAMETER
+
+
+def current_sid():
+    code, out = run([os.path.join(sysdir(), "whoami.exe"), "/user", "/fo", "csv", "/nh"])
+    m = re.search(r'"(S-1-[0-9-]+)"', out)
+    return m.group(1) if code == 0 and m else None
+
+
+def _svc_action(name, action):
+    """Inicia o detiene un servicio; si falta permiso, lo pide con el aviso de Windows (UAC)."""
+    err = w_service_control(name, action)
+    if err == ERROR_ACCESS_DENIED:
+        err = run_as_admin([action, name])
+    if err == 0:
+        return True, ""
+    if err == ERROR_CANCELLED:
+        return False, "No se dio el permiso de administrador: Tomcat sigue igual."
+    verb = "iniciar" if action == "start" else "detener"
+    return False, f"Windows no pudo {verb} el servicio {name}: {win_error(err)}"
+
+
+def w_permit(inst):
+    """Pide permiso de administrador una vez para manejar este Tomcat sin volver a preguntar."""
+    sid = current_sid()
+    if not sid:
+        return False, "No pude saber cuál es tu usuario de Windows (whoami)."
+    code = run_as_admin(["permitir", inst.get("service") or "-", sid, inst["dir"]], wait=900)
+    if code == 0:
+        what = f"iniciar y detener el servicio {inst['service']} y " if inst.get("service") else ""
+        return True, f"Listo: tu usuario ya puede {what}modificar {inst['dir']} sin pedir permiso."
+    if code == ERROR_CANCELLED:
+        return False, "No se dio el permiso de administrador: no cambió nada."
+    return False, f"No se pudo dar el permiso: {win_error(code)}"
+
+
+def dir_writable(d):
+    """¿Se puede escribir de verdad? (en Windows os.access no mira los permisos de la carpeta)."""
+    probe = os.path.join(d, f".tomcat-control-{os.getpid()}.tmp")
+    try:
+        with open(probe, "x"):
+            pass
+        os.unlink(probe)
+        return True
+    except OSError:
+        return False
+
+
+def dir_readable(d):
+    """¿Se puede listar? (False si existe pero Windows no deja verla)."""
+    try:
+        os.listdir(d)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def needs_permit(inst):
+    """¿Hace falta «Permitir…»? (no puede manejar el servicio o no puede escribir en la carpeta)."""
+    if inst.get("service") and not w_can_control(inst["service"]):
+        return True
+    base = host_config(inst)["app_base"]
+    return not dir_readable(inst["dir"]) or not dir_writable(base if os.path.isdir(base) else inst["dir"])
+
+
+# ---- Java
+def java_release_version(home):
+    """Versión principal (8, 11, 17…) de un JDK/JRE, por su archivo «release» o por el nombre; 0 si no se sabe."""
+    try:
+        with open(os.path.join(home, "release"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r'JAVA_VERSION="(\d+)(?:\.(\d+))?', f.read())
+        if m:
+            return int(m.group(2)) if m.group(1) == "1" and m.group(2) else int(m.group(1))
+    except (OSError, ValueError):
+        pass
+    m = re.search(r"(?:jdk|jre|java|zulu|corretto)[-_]?(?:1\.)?(\d+)", os.path.basename(home.rstrip("\\/")), re.I)
+    return int(m.group(1)) if m else 0
+
+
+def _reg_views():
+    import winreg
+    return (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY)
+
+
+def _reg_subkeys(root, path, view):
+    import winreg
+    try:
+        k = winreg.OpenKey(root, path, 0, winreg.KEY_READ | view)
+    except OSError:
+        return []
+    out = []
+    with k:
+        while True:
+            try:
+                out.append(winreg.EnumKey(k, len(out)))
+            except OSError:
+                return out
+
+
+def _reg_value(root, path, name, view=0):
+    import winreg
+    try:
+        with winreg.OpenKey(root, path, 0, winreg.KEY_READ | view) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
+
+
+def _registry_java_homes():
+    import winreg
+    out = []
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for view in _reg_views():
+            for base in (r"SOFTWARE\JavaSoft\JDK", r"SOFTWARE\JavaSoft\Java Development Kit",
+                         r"SOFTWARE\JavaSoft\JRE", r"SOFTWARE\JavaSoft\Java Runtime Environment"):
+                for ver in _reg_subkeys(root, base, view):
+                    out.append(_reg_value(root, base + "\\" + ver, "JavaHome", view))
+            for vendor in ("Eclipse Adoptium", "Eclipse Foundation", "AdoptOpenJDK", "Microsoft", "Semeru"):
+                for kind in ("JDK", "JRE"):
+                    base = rf"SOFTWARE\{vendor}\{kind}"
+                    for ver in _reg_subkeys(root, base, view):
+                        for vm in _reg_subkeys(root, rf"{base}\{ver}", view):
+                            out.append(_reg_value(root, rf"{base}\{ver}\{vm}\MSI", "Path", view))
+            for z in _reg_subkeys(root, r"SOFTWARE\Azul Systems\Zulu", view):
+                out.append(_reg_value(root, rf"SOFTWARE\Azul Systems\Zulu\{z}", "InstallationPath", view))
+    return [h for h in out if isinstance(h, str) and h.strip()]
+
+
+def program_files():
+    out = []
+    for var in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        d = os.environ.get(var)
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
+def java_homes():
+    """JDK y JRE de la PC (Windows): [(versión, carpeta)], del más nuevo al más viejo. JAVA_HOME va primero
+    entre los de la misma versión."""
+    import shutil
+    seen, out = set(), []
+
+    def add(home):
+        if not home:
+            return
+        home = home.strip().strip('"').rstrip("\\/")
+        if not home or not os.path.isfile(os.path.join(home, "bin", "java.exe")):
+            return
+        key = norm_path(home)
+        if key not in seen:
+            seen.add(key)
+            out.append((java_release_version(home), home))
+
+    add(os.environ.get("JAVA_HOME"))
+    try:
+        for h in _registry_java_homes():
+            add(h)
+    except ImportError:
+        pass
+    for root in program_files():
+        for vendor in JAVA_VENDORS:
+            base = os.path.join(root, vendor)
+            try:
+                names = sorted(os.listdir(base))
+            except OSError:
+                continue
+            for n in names:
+                add(os.path.join(base, n))
+    j = shutil.which("java")
+    if j:
+        add(os.path.dirname(os.path.dirname(os.path.realpath(j))))
+    out.sort(key=lambda t: -t[0])
+    return out
+
+
+def java_needed(inst):
+    """Java mínimo de cada Tomcat: 9 → 8, 10 → 11, 11 → 17."""
+    major = tomcat_major(inst) or 9
+    return 17 if major >= 11 else 11 if major == 10 else 8
+
+
+def java_home_for(inst):
+    """El Java con el que se inicia un Tomcat portable: JAVA_HOME si alcanza; si no, el más nuevo que sirva."""
+    need = java_needed(inst)
+    homes = java_homes()
+    env = (os.environ.get("JAVA_HOME") or "").strip().strip('"')
+    for v, h in homes:
+        if env and norm_path(h) == norm_path(env) and v >= need:
+            return h
+    return next((h for v, h in homes if v >= need), None)
+
+
+_JVM_CACHE = {}
+
+
+def service_java(svc):
+    """Versión de Java que usa un servicio de Tomcat (lo que guardó el instalador)."""
+    if svc not in _JVM_CACHE:
+        jvm = procrun_params(svc).get("jvm") or ""
+        v = 0
+        if jvm.lower().endswith(".dll"):
+            d = os.path.dirname(jvm)
+            for _ in range(4):
+                d = os.path.dirname(d)
+                v = java_release_version(d)
+                if v:
+                    break
+        _JVM_CACHE[svc] = str(v) if v else ""
+    return _JVM_CACHE[svc]
+
+
+def w_proc_info(pid, inst=None):
+    try:
+        p = _psutil().Process(pid)
+        with p.oneshot():
+            rss = p.memory_info().rss
+            t = p.cpu_times()
+            up = time.time() - p.create_time()
+            try:
+                exe = p.exe()
+            except Exception:
+                exe = ""
+    except Exception:
+        return None
+    java = ""
+    if exe.lower().endswith(("\\java.exe", "\\javaw.exe")):
+        v = java_release_version(os.path.dirname(os.path.dirname(exe)))
+        java = str(v) if v else ""
+    elif inst and inst.get("service"):
+        java = service_java(inst["service"])
+    return {"rss_mb": rss / 1048576, "cpu_s": t.user + t.system, "uptime": up, "java": java}
+
+
+# ---- Tomcat portable (carpeta descomprimida del .zip)
+def _bat_cmd(bat, arg):
+    """Línea para cmd.exe que ejecuta un .bat aunque la ruta tenga espacios."""
+    return f'"{os.path.join(sysdir(), "cmd.exe")}" /d /s /c ""{bat}" {arg}"'
+
+
+def _tomcat_env(inst, java_home):
+    env = dict(os.environ)
+    for k in list(env):
+        if k.upper() in ("JRE_HOME", "CATALINA_PID", "CATALINA_HOME", "CATALINA_BASE", "JAVA_HOME"):
+            del env[k]
+    env.update(CATALINA_HOME=inst["dir"], CATALINA_BASE=inst["dir"], JAVA_HOME=java_home)
+    return env
+
+
+def _start_portable(inst):
+    d = inst["dir"]
+    bat = os.path.join(d, "bin", "catalina.bat")
+    if not os.path.isfile(bat):
+        return False, f"No encuentro {bat}. ¿Se movió o se borró la carpeta de Tomcat?"
+    jh = java_home_for(inst)
+    if not jh:
+        return False, (f"No encontré Java {java_needed(inst)} o más nuevo, que pide este Tomcat. "
+                       "Instala un JDK (por ejemplo el 17) o configura JAVA_HOME.")
+    try:
+        os.makedirs(os.path.join(d, "logs"), exist_ok=True)
+        log = open(os.path.join(d, "logs", "tomcat-control.log"), "ab")
+    except OSError as e:
+        return False, f"No puedo escribir en {os.path.join(d, 'logs')}: {e.strerror or e}{perm_hint(e)}"
+    with log:
+        log.write(f"\r\n===== {time.strftime('%Y-%m-%d %H:%M:%S')}  Tomcat Control: iniciar con {jh} =====\r\n"
+                  .encode("utf-8"))
+        log.flush()
+        try:
+            subprocess.Popen(_bat_cmd(bat, "run"), cwd=d, env=_tomcat_env(inst, jh), stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=subprocess.STDOUT,
+                             creationflags=NO_WINDOW | 0x00000200)          # CREATE_NEW_PROCESS_GROUP
+        except OSError as e:
+            return False, f"No pude ejecutar catalina.bat: {e}"
+    return True, ""
+
+
+def _stop_portable(inst):
+    pid = w_java_pid(inst)
+    if not pid:
+        return True, f"Tomcat {inst['id']} ya estaba detenido."
+    bat = os.path.join(inst["dir"], "bin", "catalina.bat")
+    jh = java_home_for(inst)
+    if jh and os.path.isfile(bat):
+        try:                                       # apagado ordenado (puerto de apagado de server.xml)
+            subprocess.run(_bat_cmd(bat, "stop"), cwd=inst["dir"], env=_tomcat_env(inst, jh),
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=40, creationflags=NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        psutil = _psutil()
+        p = psutil.Process(pid)
+        try:
+            p.wait(timeout=25)
+        except psutil.TimeoutExpired:
+            p.kill()                               # no respondió al apagado
+            p.wait(timeout=10)
+    except Exception:
+        pass
+    return True, f"Tomcat {inst['id']} detenido."
+
+
+def w_start(inst, wait=False):
+    st = w_status(inst)
+    if st["state"] in ("active", "starting"):
+        return True, f"Tomcat {inst['id']} ya está en marcha: http://localhost:{st['port']}"
+    if st["state"] == "manual":                    # hay servicio pero lo iniciaron con startup.bat
+        _stop_portable(inst)
+    elif listening(st["port"]):
+        return False, f"El puerto {st['port']} ya está en uso por otro programa (¿otro Tomcat?)."
+    ok, msg = _svc_action(inst["service"], "start") if inst.get("service") else _start_portable(inst)
+    if not ok or not wait:
+        return ok, msg
+    for i in range(120):
+        time.sleep(1)
+        if listening(st["port"]):
+            return True, f"Tomcat {inst['id']} iniciado en http://localhost:{st['port']}"
+        if i >= 4 and w_status(inst)["state"] == "stopped":
+            return False, f"Tomcat {inst['id']} se cerró al iniciar. Revisa los logs: tomcat-control {inst['id']} logs"
+    return False, f"Tomcat {inst['id']} no respondió en el puerto {st['port']}. Revisa los logs."
+
+
+def w_stop(inst, wait=False):
+    st = w_status(inst)
+    if st["state"] == "stopped":
+        return True, f"Tomcat {inst['id']} ya estaba detenido."
+    if inst.get("service") and st["state"] != "manual":
+        ok, msg = _svc_action(inst["service"], "stop")
+        if not ok:
+            return False, msg
+        if wait:
+            for _ in range(60):
+                info = w_service_info(inst["service"])
+                if not info or info["status"] == "stopped":
+                    break
+                time.sleep(1)
+        return True, f"Tomcat {inst['id']} detenido."
+    return _stop_portable(inst)
+
+
+def w_enabled(inst):
+    if inst.get("service"):
+        info = w_service_info(inst["service"])
+        return bool(info) and info["start_type"] == "automatic"
+    try:
+        import winreg
+        return _reg_value(winreg.HKEY_CURRENT_USER, RUN_KEY, RUN_PREFIX + inst["id"]) is not None
+    except ImportError:
+        return False
+
+
+def w_set_enabled(inst, on):
+    svc = inst.get("service")
+    if svc:
+        code, _ = run([os.path.join(sysdir(), "sc.exe"), "config", svc, "start=", "auto" if on else "demand"],
+                      timeout=30)
+        if code == ERROR_ACCESS_DENIED:
+            code = run_as_admin(["auto", svc, "on" if on else "off"])
+        if code == 0:
+            return True, (f"El servicio {svc} ahora inicia con Windows." if on else
+                          f"El servicio {svc} ya no inicia solo con Windows.")
+        if code == ERROR_CANCELLED:
+            return False, "No se dio el permiso de administrador: no cambió nada."
+        return False, f"Windows no dejó cambiar el inicio del servicio {svc}: {win_error(code)}"
+    import winreg
+    name = RUN_PREFIX + inst["id"]
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            if on:
+                exe, pre = self_command()
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ,
+                                  subprocess.list2cmdline([exe] + pre + [inst["id"], "start"]))
+            else:
+                try:
+                    winreg.DeleteValue(k, name)
+                except FileNotFoundError:
+                    pass
+    except OSError as e:
+        return False, f"No pude cambiar el inicio automático: {e}"
+    return True, (f"Tomcat {inst['id']} se va a iniciar al entrar a Windows." if on else
+                  f"Tomcat {inst['id']} ya no se inicia solo.")
+
+
+def clean_autostart():
+    """Quita los inicios automáticos de Tomcat Control (lo usa el desinstalador)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+            names, i = [], 0
+            while True:
+                try:
+                    names.append(winreg.EnumValue(k, i)[0])
+                    i += 1
+                except OSError:
+                    break
+            for n in names:
+                if n.startswith(RUN_PREFIX):
+                    winreg.DeleteValue(k, n)
+    except OSError:
+        pass
+    return 0
+
+
+def w_logs(inst, lines=300):
+    import glob
+    d = os.path.join(inst["dir"], "logs")
+    if not dir_readable(d):
+        return (f"Tu usuario no puede leer {d}.\n\nEl instalador de Tomcat deja esa carpeta solo para los "
+                "administradores. En Tomcat Control: botón ⋯ → «Permitir sin pedir permiso de administrador» "
+                "(lo pide una sola vez).")
+    picks = []
+    for pat, n in (("catalina.*.log", lines), ("tomcat-control.log", 100), ("*-stderr.*.log", 100),
+                   ("*-stdout.*.log", 60), ("commons-daemon.*.log", 40)):
+        files = glob.glob(os.path.join(d, pat))
+        if files:
+            f = max(files, key=os.path.getmtime)
+            if f not in [p for p, _ in picks]:
+                picks.append((f, n))
+    out = []
+    for f, n in picks:
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(max(0, os.path.getsize(f) - 400000))
+                data = fh.read().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        out.append(f"===== {f} =====\n" + "\n".join(data.splitlines()[-n:]))
+    return "\n\n".join(out) or "(Todavía no hay registros)"
+
+
+def w_recycle(path):
+    """Manda un archivo o carpeta a la papelera de reciclaje. Si esa unidad no tiene papelera, Windows avisa
+    antes de borrar (nunca se borra en silencio). Lanza OSError si no se pudo."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
+                    ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", ctypes.c_void_p)]
+
+    full = os.path.abspath(path)
+    buf = ctypes.create_unicode_buffer(full + "\0")              # la lista termina con dos ceros
+    op = SHFILEOPSTRUCTW()
+    op.hwnd = ADMIN_HWND or None
+    op.wFunc = 3                                                  # FO_DELETE
+    op.pFrom = ctypes.addressof(buf)
+    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400 | 0x4000   # ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI|WANTNUKEWARNING
+    shell32 = ctypes.WinDLL("shell32")
+    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
+    shell32.SHFileOperationW.restype = ctypes.c_int
+    rc = shell32.SHFileOperationW(ctypes.byref(op))
+    if rc or op.fAnyOperationsAborted or os.path.lexists(full):
+        raise OSError(13, f"Windows no pudo mandarlo a la papelera de reciclaje (¿está en uso?) [código {rc}]",
+                      full)
+
+
+# ---- Buscar Tomcat en la PC
+def is_tomcat_dir(d):
+    """Una carpeta de Tomcat: conf/server.xml y lib/catalina.jar (el instalador .exe no trae los .bat)."""
+    return os.path.isfile(os.path.join(d, "conf", "server.xml")) and \
+        os.path.isfile(os.path.join(d, "lib", "catalina.jar"))
+
+
+def tomcat_version_text(d):
+    """«9.0.122»: de lib/catalina.jar; si no, de RELEASE-NOTES; si no, del nombre de la carpeta."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(os.path.join(d, "lib", "catalina.jar")) as z:
+            props = z.read("org/apache/catalina/util/ServerInfo.properties").decode("latin-1")
+        m = re.search(r"^server\.info\s*=\s*Apache Tomcat/(\S+)", props, flags=re.M) or \
+            re.search(r"^server\.number\s*=\s*(\d+\.\d+\.\d+)", props, flags=re.M)
+        if m:
+            return m.group(1)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        pass
+    try:
+        with open(os.path.join(d, "RELEASE-NOTES"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"Apache Tomcat Version (\S+)", f.read())
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return re.sub(r"^apache-tomcat-", "", os.path.basename(os.path.normpath(d)), flags=re.I)
+
+
+def procrun_params(svc):
+    """Lo que guardó el instalador de Tomcat para el servicio: catalina.base, catalina.home y la JVM."""
+    out = {"base": None, "home": None, "jvm": None}
+    try:
+        import winreg
+    except ImportError:
+        return out
+    for view in _reg_views():
+        path = rf"SOFTWARE\Apache Software Foundation\Procrun 2.0\{svc}\Parameters\Java"
+        jvm = _reg_value(winreg.HKEY_LOCAL_MACHINE, path, "Jvm", view)
+        opts = _reg_value(winreg.HKEY_LOCAL_MACHINE, path, "Options", view) or \
+            _reg_value(winreg.HKEY_LOCAL_MACHINE, path, "Options9", view)
+        if jvm is None and opts is None:
+            continue
+        items = opts if isinstance(opts, list) else re.split(r"[;#\r\n]", opts or "")
+        for o in items:
+            m = re.match(r"-Dcatalina\.(base|home)=(.*)", o.strip())
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"')
+        out["jvm"] = jvm if isinstance(jvm, str) else None
+        break
+    return out
+
+
+def w_tomcat_services():
+    """Tomcat instalados como servicio (con el instalador .exe o con service.bat): [(servicio, carpeta)]."""
+    out = []
+    try:
+        services = list(_psutil().win_service_iter())
+    except Exception:
+        return out
+    for s in services:
+        try:
+            name, binpath = s.name(), s.binpath() or ""
+        except Exception:
+            continue
+        m = _SVC_BIN.match(binpath)
+        if not m or "//RS//" not in binpath.upper():
+            continue
+        p = procrun_params(name)
+        for d in (p["base"], p["home"], m.group(1)):
+            if d and is_tomcat_dir(d):
+                out.append((name, os.path.normpath(d)))
+                break
+    return out
+
+
+def known_folder(name):
+    """Carpetas de Windows aunque estén movidas (por ejemplo el Escritorio dentro de OneDrive)."""
+    guids = {"Desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+             "Downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+             "Documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"}
+    try:
+        import ctypes
+        import uuid
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16),
+                        ("d", ctypes.c_ubyte * 8)]
+        g = GUID.from_buffer_copy(uuid.UUID(guids[name]).bytes_le)
+        shell32 = ctypes.WinDLL("shell32")
+        shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                                 ctypes.POINTER(ctypes.c_void_p)]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        p = ctypes.c_void_p()
+        if shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) == 0 and p.value:
+            path = ctypes.wstring_at(p.value)
+            ctypes.WinDLL("ole32").CoTaskMemFree(p)
+            return path
+    except (AttributeError, OSError, ImportError, ValueError):
+        pass
+    return os.path.join(os.path.expanduser("~"), name)
+
+
+def search_roots():
+    """Dónde buscar Tomcat descomprimidos: [(carpeta, profundidad)]."""
+    roots = []
+    for letter in "CDEFG":
+        roots.append((f"{letter}:\\servidores", 2))
+    for name in ("Desktop", "Downloads", "Documents"):
+        roots.append((known_folder(name), 2))
+    roots.append((os.path.expanduser("~"), 1))
+    for pf in program_files():
+        roots.append((os.path.join(pf, "Apache Software Foundation"), 1))
+        roots.append((pf, 1))
+    roots.append(("C:\\", 2))
+    return roots
+
+
+def find_tomcat_dirs(roots, limit=6000):
+    found, seen, budget = [], set(), [limit]
+
+    def walk(d, depth):
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        key = norm_path(d)
+        if key in seen:
+            return
+        seen.add(key)
+        if is_tomcat_dir(d):
+            found.append(os.path.normpath(d))
+            return
+        if depth <= 0:
+            return
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name.lower())
+        except OSError:
+            return
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False) and not e.name.startswith((".", "$")) \
+                        and e.name.lower() not in SCAN_SKIP:
+                    walk(e.path, depth - 1)
+            except OSError:
+                continue
+
+    for root, depth in roots:
+        if root and os.path.isdir(root):
+            walk(root, depth)
+    return found
+
+
+def detect_tomcats():
+    """Todos los Tomcat de la PC: los servicios primero y luego las carpetas sueltas (portables)."""
+    found, seen = [], set()
+    for svc, d in w_tomcat_services():
+        if norm_path(d) not in seen:
+            seen.add(norm_path(d))
+            found.append({"dir": d, "service": svc})
+    for d in find_tomcat_dirs(search_roots()):
+        if norm_path(d) not in seen:
+            seen.add(norm_path(d))
+            found.append({"dir": d})
+    return found
+
+
+def save_instances(insts):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        for i in insts:
+            f.write("\t".join([i["id"], i["dir"]] + ([i["service"]] if i.get("service") else [])) + "\n")
+    os.replace(tmp, CONF)
+
+
+def register_tomcats(found):
+    """Agrega a la lista los que falten (y actualiza el servicio de los que ya estaban). Devuelve los nuevos."""
+    insts = load_instances()
+    known = {norm_path(i["dir"]): i for i in insts}
+    added, changed = [], False
+    for f in found:
+        k = norm_path(f["dir"])
+        if k in known:
+            if f.get("service") and known[k].get("service") != f["service"]:
+                known[k]["service"] = f["service"]
+                changed = True
+            continue
+        base = re.sub(r"[^A-Za-z0-9._-]", "_", tomcat_version_text(f["dir"])) or "tomcat"
+        taken = {i["id"] for i in insts}
+        iid, n = base, 2
+        while iid in taken:
+            iid, n = f"{base}-{n}", n + 1
+        inst = {"id": iid, "dir": os.path.normpath(f["dir"])}
+        if f.get("service"):
+            inst["service"] = f["service"]
+        insts.append(inst)
+        known[k] = inst
+        added.append(inst)
+    if added or changed or not os.path.exists(CONF):
+        save_instances(insts)
+    return added
+
+
+def unregister(iid):
+    insts = load_instances()
+    rest = [i for i in insts if i["id"] != iid]
+    if len(rest) == len(insts):
+        return False
+    save_instances(rest)
+    return True
+
+
+def add_tomcat_dir(d):
+    """Registra una carpeta elegida a mano. Si es la de un servicio, la marca como servicio."""
+    d = os.path.normpath(d)
+    if not is_tomcat_dir(d):
+        return False, f"{d} no parece una carpeta de Tomcat (falta conf\\server.xml o lib\\catalina.jar)."
+    svc = next((s for s, sd in (w_tomcat_services() if WINDOWS else []) if norm_path(sd) == norm_path(d)), None)
+    before = {norm_path(i["dir"]) for i in load_instances()}
+    added = register_tomcats([{"dir": d, "service": svc} if svc else {"dir": d}])
+    if not added and norm_path(d) in before:
+        return True, f"{d} ya estaba en la lista."
+    inst = added[0] if added else None
+    return True, (f"Agregado: Tomcat {inst['id']}" + (f" (servicio {svc})" if svc else "")) if inst else "Listo."
+
+
+# ==================================================================================
 #  Modo terminal
 # ==================================================================================
 STATE_TEXT = {"active": "ACTIVO", "starting": "INICIANDO", "stopping": "DETENIENDO", "manual": "MANUAL",
               "failed": "FALLÓ", "stopped": "DETENIDO"}
 
 
+def cli_windows_list(args):
+    """buscar | agregar CARPETA | quitar ID (solo Windows: en Linux eso lo hace install.sh)."""
+    cmd = args[0]
+    if not WINDOWS:
+        print("En Linux las instalaciones se registran con install.sh.")
+        return 1
+    if cmd in ("buscar", "detect"):
+        print("Buscando Tomcat en esta PC (servicios y carpetas)…")
+        found = detect_tomcats()
+        added = register_tomcats(found)
+        for i in load_instances():
+            new = " (nuevo)" if any(a["id"] == i["id"] for a in added) else ""
+            svc = f"  servicio {i['service']}" if i.get("service") else "  portable"
+            print(f"  Tomcat {i['id']:12s}{svc:22s} {i['dir']}{new}")
+        if not found:
+            print("No encontré ninguno. Agrégalo a mano: tomcat-control agregar CARPETA")
+        return 0 if load_instances() else 1
+    if cmd in ("agregar", "add"):
+        if len(args) != 2:
+            print("Uso: tomcat-control agregar CARPETA_DE_TOMCAT")
+            return 1
+        ok, msg = add_tomcat_dir(args[1])
+        print(msg)
+        return 0 if ok else 1
+    if len(args) != 2:
+        print("Uso: tomcat-control quitar ID")
+        return 1
+    if unregister(args[1]):
+        print(f"Tomcat {args[1]} ya no está en la lista (no se borró nada de la carpeta).")
+        return 0
+    print(f"No hay ningún Tomcat con el ID {args[1]}.")
+    return 1
+
+
 def cli(args):
+    if args[0] in ("buscar", "detect", "agregar", "add", "quitar", "remove"):
+        return cli_windows_list(args)
     insts = load_instances()
+    if not insts and WINDOWS:
+        register_tomcats(detect_tomcats())          # primera vez: buscarlos solo
+        insts = load_instances()
     if not insts:
-        print("No hay ninguna instalación de Tomcat registrada. Ejecuta install.sh para registrar una.")
+        print("No hay ninguna instalación de Tomcat registrada. " +
+              ("Agrégala con: tomcat-control agregar CARPETA" if WINDOWS else
+               "Ejecuta install.sh para registrar una."))
         return 1
     if args[0] == "list" or (args[0] == "status" and len(insts) > 1):
         for i in insts:
             st = status(i)
-            print(f"{i['id']:14s} {STATE_TEXT[st['state']]:10s} puerto {st['port']:<5} {i['dir']}")
+            svc = f"  (servicio {i['service']})" if i.get("service") else ""
+            print(f"{i['id']:14s} {STATE_TEXT[st['state']]:10s} puerto {st['port']:<5} {i['dir']}{svc}")
         return 0
     inst = next((i for i in insts if i["id"] == args[0]), None)
     if inst:
@@ -724,8 +1868,11 @@ def cli(args):
     elif cmd == "logs":
         ok, msg = True, logs(inst)
     elif cmd in ("enable", "disable"):
-        set_enabled(inst, cmd == "enable")
-        ok, msg = True, f"Inicio automático {'activado' if cmd == 'enable' else 'desactivado'} para Tomcat {inst['id']}."
+        ok, msg = set_enabled(inst, cmd == "enable")
+        if ok and not WINDOWS:
+            msg = f"Inicio automático {'activado' if cmd == 'enable' else 'desactivado'} para Tomcat {inst['id']}."
+    elif cmd == "permitir" and WINDOWS:
+        ok, msg = w_permit(inst)
     elif cmd == "apps":
         ok, msg = True, apps_text(inst)
     elif cmd == "deploy":
@@ -746,7 +1893,8 @@ USAGE = ("Uso: tomcat-control [ID] start|stop|restart|status|logs|enable|disable
          "     tomcat-control [ID] deploy ARCHIVO.war [--nombre N] [--reemplazar] [--sin-convertir] [--forzar]"
          " [--sin-esperar]\n"
          "     tomcat-control [ID] undeploy NOMBRE\n"
-         "     tomcat-control [ID] javaee [HERRAMIENTA.jar]")
+         "     tomcat-control [ID] javaee [HERRAMIENTA.jar]") + (
+         "\n     tomcat-control buscar | agregar CARPETA | quitar ID | [ID] permitir" if WINDOWS else "")
 
 
 def apps_text(inst):
@@ -963,6 +2111,22 @@ def x11_skip_taskbar(wid):
         pass
 
 
+def log_errors_to_file():
+    """En el .exe de Windows no hay consola: los errores inesperados quedan en error.log (para reportarlos)."""
+    def hook(kind, value, tb):
+        import traceback
+        text = "".join(traceback.format_exception(kind, value, tb))
+        try:
+            os.makedirs(data_dir(), exist_ok=True)
+            with open(os.path.join(data_dir(), "error.log"), "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {APP_NAME} {APP_VERSION}\n{text}\n")
+        except OSError:
+            pass
+        if sys.stderr:
+            sys.stderr.write(text)
+    sys.excepthook = hook
+
+
 # ==================================================================================
 #  Interfaz gráfica (Qt)
 # ==================================================================================
@@ -984,6 +2148,12 @@ def gui():
     if forced:
         os.environ["QT_QPA_PLATFORM"] = "xcb;wayland"
 
+    if WINDOWS:
+        try:                                        # ícono y grupo propios en la barra de tareas
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mbejutactico.TomcatControl")
+        except (AttributeError, OSError):
+            pass
     app = QApplication(sys.argv)
     if forced:
         # Solo para esta app: que Dolphin, el navegador, etc. abiertos desde aquí no lo hereden
@@ -997,6 +2167,16 @@ def gui():
         probe.disconnectFromServer()
         return 0
 
+    MONO = "Consolas" if WINDOWS else "monospace"
+    NO_INST = ("No encontré Tomcat. Usa el botón ⋯ → «Agregar carpeta de Tomcat…»." if WINDOWS else
+               "No hay instalaciones registradas. Ejecuta install.sh para agregar Tomcat.")
+    try:                                        # botones de los diálogos de Qt en el idioma de la PC
+        from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
+        qt_tr = QTranslator(app)
+        if qt_tr.load(QLocale.system(), "qtbase", "_", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+            app.installTranslator(qt_tr)
+    except (ImportError, AttributeError, RuntimeError):
+        pass
     dark = app.palette().window().color().lightness() < 128
     app.setStyle("Fusion")
     C = dict(bg="#1f2228", card="#2a2e36", sub="#23272e", border="#3a3f48", text="#e8ecf1", dim="#8b93a0",
@@ -1033,12 +2213,19 @@ def gui():
     QScrollArea {{ background:transparent; border:none; }}
     QWidget#appsBox {{ background:transparent; }}
     QPlainTextEdit {{ background:#161a20; color:#c9d4e0; border-radius:10px; padding:8px;
-                     font-family:monospace; font-size:10pt; }}
+                     font-family:{MONO}; font-size:10pt; }}
     """
 
     def app_icon():
         icon = QIcon.fromTheme("tomcat-control")
-        return icon if not icon.isNull() else QIcon(logo_pixmap(64))
+        if not icon.isNull():
+            return icon
+        if WINDOWS:                                 # el .ico trae cada tamaño dibujado (bandeja de 16 px)
+            for d in (getattr(sys, "_MEIPASS", None), os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                   "windows")):
+                if d and os.path.isfile(os.path.join(d, "tomcat-control.ico")):
+                    return QIcon(os.path.join(d, "tomcat-control.ico"))
+        return QIcon(logo_pixmap(64))
 
     def logo_pixmap(size):
         pm = QPixmap(size, size)
@@ -1238,8 +2425,7 @@ def gui():
                 self.rows.addWidget(card)
                 self.widgets[inst["id"]] = (d, sub, sw)
             if not self.main.instances:
-                self.rows.addWidget(lbl("No hay instalaciones registradas.\nEjecuta install.sh para agregar una.",
-                                        f"color:{C['dim']};"))
+                self.rows.addWidget(lbl(NO_INST.replace(". ", ".\n", 1), f"color:{C['dim']};"))
             self.refresh()
 
         def refresh(self):
@@ -1331,7 +2517,7 @@ def gui():
             v.setSpacing(10)
             v.addWidget(lbl(f"<b>{os.path.basename(path)}</b>  <span style='color:{C['dim']}'>"
                             f"{size_text(path)}</span>"))
-            folder = lbl(os.path.dirname(path).replace(os.path.expanduser("~"), "~"), f"color:{C['dim']};font-size:10px;")
+            folder = lbl(short_path(os.path.dirname(path)), f"color:{C['dim']};font-size:10px;")
             folder.setWordWrap(True)
             v.addWidget(folder)
             self.kind_lbl = lbl("Revisando el WAR…")
@@ -1516,8 +2702,7 @@ def gui():
 
         def pick(self):
             jar, _ = QFileDialog.getOpenFileName(self, "Elegir la herramienta de migración",
-                                                 os.path.expanduser("~/Descargas") if os.path.isdir(
-                                                     os.path.expanduser("~/Descargas")) else os.path.expanduser("~"),
+                                                 downloads_dir(),
                                                  "Archivo JAR (*.jar)")
             if jar:
                 self.install_from(jar)
@@ -1543,12 +2728,26 @@ def gui():
     class Main(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.settings = QSettings("tomcat-control", "tomcat-control")
+            if WINDOWS and os.environ.get("TOMCAT_CONTROL_HOME") is None and FROZEN and \
+                    data_dir().startswith(os.path.dirname(sys.executable)):
+                self.settings = QSettings(os.path.join(data_dir(), "ajustes.ini"), QSettings.IniFormat)
+            else:
+                self.settings = QSettings("tomcat-control", "tomcat-control")
+            self.settings.setValue("version", APP_VERSION)          # la última versión que se abrió
             self.setWindowTitle(APP_NAME)
             self.setWindowIcon(app_icon())
+            if WINDOWS and not os.path.exists(CONF):
+                try:
+                    register_tomcats(detect_tomcats())      # primera vez: buscarlos solo
+                except OSError:
+                    pass
             self.instances = load_instances()
             self.states = {}
             self.pending = {}            # id -> (acción, momento) mientras inicia/detiene
+            self.bg_busy = set()         # Windows: ids con una acción en curso en otro hilo
+            self.bg_done = []            # (id, acción, ok, mensaje, pidió permiso) que dejan esos hilos
+            self.permit_hint_shown = False
+            self.bg_actions = {}
             self.cpu_prev = {}
             self.live = {}               # id -> (info del proceso, texto de CPU)
             self.quitting = False
@@ -1579,6 +2778,16 @@ def gui():
                 self.cb.setCurrentIndex(self.cb.findData(last))
             self.cb.currentIndexChanged.connect(self.on_select)
             head.addWidget(self.cb)
+            self.b_more = None
+            if WINDOWS:
+                self.b_more = QPushButton("⋯")
+                self.b_more.setObjectName("small")
+                self.b_more.setToolTip("Buscar, agregar o quitar Tomcat y permisos")
+                self.b_more.setAccessibleName("Más opciones: buscar, agregar o quitar Tomcat y permisos")
+                self.more_menu = QMenu(self)
+                self.more_menu.aboutToShow.connect(self.fill_more)
+                self.b_more.setMenu(self.more_menu)
+                head.addWidget(self.b_more)
             v.addLayout(head)
 
             card = QFrame()
@@ -1631,7 +2840,8 @@ def gui():
             b_log = tool_button("Logs", "text-x-generic")
             b_log.clicked.connect(lambda: self.show_logs(self.current()))
             b_dir = tool_button("Carpeta", "folder")
-            b_dir.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.current()["dir"])))
+            b_dir.clicked.connect(lambda: self.current() and
+                                  QDesktopServices.openUrl(QUrl.fromLocalFile(self.current()["dir"])))
             for b in (self.b_web, b_log, b_dir):
                 tools.addWidget(b)
             v.addLayout(tools)
@@ -1698,7 +2908,7 @@ def gui():
             t_tray = "Al cerrar, seguir en la bandeja si Tomcat está activo"
             t_warn = "Avisarme si Tomcat se detiene solo"
             self.sw_boot = Switch(t_boot)
-            self.sw_boot.changed.connect(lambda on: (set_enabled(self.current(), on), self.refresh_ui()))
+            self.sw_boot.changed.connect(self.set_boot)
             self.sw_tray = Switch(t_tray)
             self.sw_tray.setChecked(self.settings.value("tray", "true") == "true")
             self.sw_tray.changed.connect(lambda on: self.settings.setValue("tray", "true" if on else "false"))
@@ -1720,10 +2930,11 @@ def gui():
             self.setFixedWidth(500)
 
             self.empty_note = None
+            self.need_inst = (card, self.b_main, self.b_restart, self.b_web, b_log, b_dir, opts, self.apps_card)
             if not self.instances:
-                for w in (card, self.b_main, self.b_restart, self.b_web, b_log, b_dir, opts, self.apps_card):
+                for w in self.need_inst:
                     w.setEnabled(False)
-                self.footer.setText("No hay instalaciones registradas. Ejecuta install.sh para agregar Tomcat.")
+                self.footer.setText(NO_INST)
 
             self.tray = None
             self.panel = TrayPanel(self)
@@ -1742,6 +2953,9 @@ def gui():
             self.server.newConnection.connect(self.on_second_instance)
             self.server.listen(SERVER_NAME)
 
+            if WINDOWS:
+                global ADMIN_HWND
+                ADMIN_HWND = int(self.winId())
             self.timer = QTimer(self, interval=2000, timeout=self.poll)
             self.timer.start()
             self.poll()
@@ -1758,12 +2972,15 @@ def gui():
             self.refresh_apps(force=True)
 
         def poll(self):
+            self.collect_bg()
             now = time.time()
             for inst in self.instances:
                 old = self.states.get(inst["id"])
                 st = status(inst)
                 pend = self.pending.get(inst["id"])
-                if pend:
+                if pend and inst["id"] in self.bg_busy:
+                    pass                                     # todavía esperando a Windows (o al permiso)
+                elif pend:
                     action, since = pend
                     failed = action == "start" and st["state"] in ("failed", "stopped") and now - since > 3
                     done = (action == "start" and st["state"] == "active") or \
@@ -1781,7 +2998,9 @@ def gui():
                     self.notify(f"Tomcat {inst['id']} se detuvo",
                                 "Falló al iniciar: revisa los logs." if st["state"] == "failed" else "")
                 self.states[inst["id"]] = st
-                info = proc_info(st["pid"]) if st.get("pid") and is_running(st) else None
+                info = None
+                if st.get("pid") and is_running(st):
+                    info = proc_info(st["pid"], inst) if WINDOWS else proc_info(st["pid"])
                 cpu = "…"
                 if info:
                     prev = self.cpu_prev.get(inst["id"])
@@ -1838,10 +3057,14 @@ def gui():
             self.b_restart.setEnabled(run_now and not busy)
             self.b_web.setEnabled(st["state"] in ("active", "manual"))
             self.sw_boot.blockSignals(True)
-            self.sw_boot.setChecked(enabled(inst))
+            if inst["id"] not in self.bg_busy:
+                self.sw_boot.setChecked(enabled(inst))
+            self.sw_boot.busy = inst["id"] in self.bg_busy and "enable" == self.bg_action(inst["id"])
             self.sw_boot.blockSignals(False)
+            self.sw_boot.update()
             pid = f"  ·  PID {st['pid']}" if st.get("pid") and is_running(st) else ""
-            self.footer.setText(f"{inst['dir'].replace(os.path.expanduser('~'), '~')}  ·  puerto {st['port']}{pid}")
+            svc = f"  ·  servicio {inst['service']}" if inst.get("service") else ""
+            self.footer.setText(f"{short_path(inst['dir'])}  ·  puerto {st['port']}{svc}{pid}")
 
         # ---- acciones
         def do(self, inst, action):
@@ -1850,9 +3073,17 @@ def gui():
             st = self.states.get(inst["id"]) or status(inst)
             if action == "start" and st["state"] == "stopped" and listening(st["port"]):
                 QMessageBox.warning(self, APP_NAME, f"El puerto {st['port']} ya está en uso por otro programa "
-                                    f"(¿otro Tomcat?).\nDetenlo o cambia el puerto en {inst['dir']}/conf/server.xml")
+                                    f"(¿otro Tomcat?).\nDetenlo o cambia el puerto en "
+                                    f"{os.path.join(inst['dir'], 'conf', 'server.xml')}")
                 return
-            if action == "restart":
+            if WINDOWS:
+                # En otro hilo: Windows puede tardar o mostrar su aviso de permiso (UAC)
+                if inst["id"] in self.bg_busy:
+                    return
+                self.pending[inst["id"]] = ("stop" if action == "stop" else "start", time.time())
+                fn = {"start": start, "stop": stop, "restart": restart}[action]
+                self.run_bg(inst, action, lambda: fn(inst))
+            elif action == "restart":
                 self.pending[inst["id"]] = ("start", time.time())
                 subprocess.Popen(["systemctl", "--user", "restart", unit(inst)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1866,6 +3097,155 @@ def gui():
             if self.panel.isVisible():
                 self.panel.refresh()
             QTimer.singleShot(700, self.poll)
+
+        def bg_action(self, iid):
+            return self.bg_actions.get(iid)
+
+        def run_bg(self, inst, action, fn):
+            import threading
+            self.bg_busy.add(inst["id"])
+            self.bg_actions[inst["id"]] = action
+            before = ELEVATIONS
+
+            def work():
+                try:
+                    ok, msg = fn()
+                except Exception as e:                       # que nunca quede trabado en «Iniciando…»
+                    ok, msg = False, f"Error inesperado: {e}"
+                self.bg_done.append((inst["id"], action, ok, msg, ELEVATIONS != before))
+            threading.Thread(target=work, daemon=True).start()
+            QTimer.singleShot(300, self.collect_bg)
+
+        def collect_bg(self):
+            again = False
+            while self.bg_done:
+                iid, action, ok, msg, elevated = self.bg_done.pop(0)
+                self.bg_busy.discard(iid)
+                inst = next((i for i in self.instances if i["id"] == iid), None)
+                if action in ("start", "stop", "restart"):
+                    if ok and iid in self.pending:
+                        self.pending[iid] = (self.pending[iid][0], time.time())    # desde ahora cuenta el tiempo
+                    elif not ok:
+                        self.pending.pop(iid, None)
+                if not ok and msg:
+                    self.warn(msg)
+                elif ok and action in ("enable", "permit") and msg:
+                    self.notify(APP_NAME, msg)
+                if ok and elevated and inst and inst.get("service") and action != "permit" \
+                        and not self.permit_hint_shown:
+                    self.permit_hint_shown = True
+                    self.notify("Para no dar permiso cada vez",
+                                "Menú ⋯ → «Permitir sin pedir permiso de administrador».")
+                again = True
+            if again:
+                self.refresh_ui()
+                if self.panel.isVisible():
+                    self.panel.refresh()
+            if self.bg_busy:
+                QTimer.singleShot(500, self.collect_bg)
+
+        def set_boot(self, on):
+            inst = self.current()
+            if not inst:
+                return
+            if WINDOWS:
+                self.sw_boot.busy = True
+                self.run_bg(inst, "enable", lambda: set_enabled(inst, on))
+            else:
+                set_enabled(inst, on)
+            self.refresh_ui()
+
+        # ---- Windows: buscar, agregar y quitar Tomcat; permisos
+        def fill_more(self):
+            m = self.more_menu
+            m.clear()
+            m.addAction("Buscar Tomcat en esta PC").triggered.connect(self.search_tomcats)
+            m.addAction("Agregar carpeta de Tomcat…").triggered.connect(self.add_tomcat)
+            inst = self.current()
+            if inst:
+                m.addAction(f"Quitar «Tomcat {inst['id']}» de la lista").triggered.connect(self.remove_tomcat)
+                m.addSeparator()
+                a = m.addAction("Permitir sin pedir permiso de administrador")
+                need = needs_permit(inst)
+                a.setEnabled(need and inst["id"] not in self.bg_busy)
+                if not need:
+                    a.setText("Permitir sin pedir permiso de administrador (ya está)")
+                a.triggered.connect(self.permit)
+            m.addSeparator()
+            m.addAction(f"Acerca de {APP_NAME} {APP_VERSION}").triggered.connect(
+                lambda: QDesktopServices.openUrl(QUrl(APP_URL)))
+
+        def reload_instances(self, select=None):
+            self.instances = load_instances()
+            cur = select or self.cb.currentData()
+            self.cb.blockSignals(True)
+            self.cb.clear()
+            for i in self.instances:
+                self.cb.addItem(f"Tomcat {i['id']}", i["id"])
+            if self.cb.findData(cur) >= 0:
+                self.cb.setCurrentIndex(self.cb.findData(cur))
+            self.cb.blockSignals(False)
+            for w in self.need_inst:
+                w.setEnabled(bool(self.instances))
+            self.states = {k: v for k, v in self.states.items() if any(i["id"] == k for i in self.instances)}
+            if not self.instances:
+                self.footer.setText(NO_INST)
+            self.on_select()
+            self.poll()
+
+        def search_tomcats(self):
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                added = register_tomcats(detect_tomcats())
+            except OSError as e:
+                added = None
+                err = str(e)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if added is None:
+                self.warn(f"No pude guardar la lista: {err}")
+                return
+            self.reload_instances(select=added[0]["id"] if added else None)
+            if added:
+                self.info("Encontré:\n\n" + "\n".join(
+                    f"  Tomcat {i['id']}" + (f" (servicio {i['service']})" if i.get("service") else " (portable)") +
+                    f"\n      {i['dir']}" for i in added))
+            else:
+                self.info("No encontré Tomcat nuevos." + ("" if self.instances else
+                          "\nSi está en otra carpeta, usa «Agregar carpeta de Tomcat…»."))
+
+        def add_tomcat(self):
+            d = QFileDialog.getExistingDirectory(self, "Elegir la carpeta de Tomcat (la que tiene bin, conf y lib)",
+                                                 os.path.expanduser("~"))
+            if not d:
+                return
+            ok, msg = add_tomcat_dir(d)
+            if not ok:
+                self.warn(msg)
+                return
+            match = next((i for i in load_instances() if norm_path(i["dir"]) == norm_path(d)), None)
+            self.reload_instances(select=match["id"] if match else None)
+            self.info(msg)
+
+        def remove_tomcat(self):
+            inst = self.current()
+            if inst and self.ask("Quitar de la lista",
+                                 f"¿Quitar «Tomcat {inst['id']}» de Tomcat Control?\n\n{inst['dir']}\n\n"
+                                 "No se borra nada: la carpeta y el servicio quedan como están. "
+                                 "Lo puedes volver a agregar cuando quieras.", "Quitar"):
+                unregister(inst["id"])
+                self.reload_instances()
+
+        def permit(self):
+            inst = self.current()
+            if not inst:
+                return
+            what = (f"iniciar y detener el servicio «{inst['service']}» y " if inst.get("service") else "")
+            if self.ask("Permitir sin pedir permiso",
+                        f"Windows va a pedir permiso de administrador una sola vez.\n\nDespués tu usuario podrá "
+                        f"{what}agregar o quitar aplicaciones en\n{inst['dir']}\nsin que vuelva a preguntar.\n\n"
+                        "Solo para tu usuario. No permite cambiar ni borrar el servicio.", "Continuar"):
+                self.run_bg(inst, "permit", lambda: w_permit(inst))
 
         def on_main(self):
             inst = self.current()
@@ -1957,7 +3337,13 @@ def gui():
                 row.setProperty("app", app["name"])
                 self.apps_rows.addWidget(row)
             if not lst:
-                self.apps_rows.addWidget(lbl("Todavía no hay apps. Agrega un archivo .war.", f"color:{C['dim']};"))
+                text = "Todavía no hay apps. Agrega un archivo .war."
+                if WINDOWS and not dir_readable(host_config(inst)["app_base"]):
+                    text = ("Tu usuario no puede ver las apps de este Tomcat (el instalador limita la carpeta "
+                            "a los administradores). Botón ⋯ → «Permitir sin pedir permiso de administrador».")
+                note = lbl(text, f"color:{C['dim']};")
+                note.setWordWrap(True)
+                self.apps_rows.addWidget(note)
             self.apps_rows.addStretch(1)
             # Alto justo para hasta 3 apps; con más, se desplaza. (Se suma a mano: las filas recién
             # agregadas todavía no se muestran y el layout no las contaría.)
@@ -2133,9 +3519,8 @@ def gui():
             files = app_files(inst, name)
             st = self.states.get(inst["id"], {"state": "stopped"})
             running = is_running(st)
-            home = os.path.expanduser("~")
-            shown = [p.replace(inst["dir"] + "/", "").replace(home, "~")
-                     for k in ("legacy", "xml", "war", "dir") for p in files[k]]
+            shown = [os.path.relpath(p, inst["dir"]) if norm_path(p).startswith(norm_path(inst["dir"]) + os.sep)
+                     else short_path(p) for k in ("legacy", "xml", "war", "dir") for p in files[k]]
             text = f"¿Mover «{name}» ({context_path(name)}) a la papelera?\n\n" + "\n".join("  " + p for p in shown)
             if name.split("##")[0] in BUILTIN_APPS:
                 text += ("\n\nEsta app viene con Tomcat. Si la quitas, se puede recuperar desde la papelera o "
@@ -2220,6 +3605,7 @@ def gui():
 
         def quit_app(self):
             self.quitting = True
+            self.settings.sync()
             self.server.close()
             if self.tray:
                 self.tray.hide()
@@ -2227,6 +3613,8 @@ def gui():
 
     win = Main()
     app.setQuitOnLastWindowClosed(False)
+    if os.environ.get("TOMCAT_CONTROL_QUIT_AFTER", "").isdigit():      # pruebas del .exe armado
+        QTimer.singleShot(int(os.environ["TOMCAT_CONTROL_QUIT_AFTER"]), win.quit_app)
     if "--tray" in sys.argv and win.tray:
         pass
     else:
@@ -2238,6 +3626,21 @@ def main():
     if "--version" in sys.argv[1:]:
         print(f"{APP_NAME} {APP_VERSION}")
         sys.exit(0)
+    if sys.argv[1:2] == ["--admin"]:                # Windows: ejecutado como administrador (UAC)
+        sys.exit(admin_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["--limpiar-inicio"]:       # Windows: lo usa el desinstalador
+        sys.exit(clean_autostart() if WINDOWS else 0)
+    if WINDOWS and (FROZEN or sys.stderr is None):
+        log_errors_to_file()
+    if WINDOWS:
+        # En una consola Python escribe en Unicode; a un archivo o tubería, en UTF-8 (no en la página de
+        # códigos vieja, que no tiene «→» ni «⋯» y haría fallar el programa)
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                if stream and not stream.isatty():
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError, ValueError):
+                pass
     args = [a for a in sys.argv[1:] if a != "--tray"]
     if args:
         sys.exit(cli(args))

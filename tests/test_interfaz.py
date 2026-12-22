@@ -4,6 +4,8 @@ import pytest
 
 import tomcat_control as tc
 
+pytestmark = pytest.mark.skipif(tc.WINDOWS, reason="Linux (systemd); Windows se prueba en test_windows*.py")
+
 pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtGui import QAccessible                      # noqa: E402
 from PySide6.QtWidgets import QApplication                 # noqa: E402

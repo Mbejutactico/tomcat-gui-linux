@@ -23,7 +23,7 @@
 
 ## Español
 
-Pequeña app para Linux que te deja **ver si Apache Tomcat está activo, iniciarlo y detenerlo** desde el menú de aplicaciones, sin abrir la terminal.
+Pequeña app para **Linux y Windows 10/11** que te deja **ver si Apache Tomcat está activo, iniciarlo y detenerlo** desde el menú de aplicaciones, sin abrir la terminal. En Windows maneja tanto el Tomcat **instalado como servicio** (con el instalador `.exe`) como el **portable** (el `.zip` descomprimido): ver [Windows 10 y 11](#windows-10-y-11).
 
 ### Funciones
 
@@ -78,6 +78,46 @@ Cada release lo arma **GitHub Actions** a partir del código de `master` —nunc
 sha256sum -c SHA256SUMS
 gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux
 ```
+
+### Windows 10 y 11
+
+Descarga de [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest) una de estas dos:
+
+- **`TomcatControl-X.Y.Z-Setup.exe`** — instalador. No pide ser administrador: se instala para tu usuario, con acceso en el menú Inicio (y en el Escritorio si quieres). Se desinstala desde Configuración → Aplicaciones.
+- **`TomcatControl-X.Y.Z-portable.zip`** — sin instalar: descomprímelo y abre `TomcatControl.exe`. Guarda su configuración en la carpeta `datos`, al lado; sirve en un pendrive.
+
+> El programa no está firmado, así que Windows puede decir **«Windows protegió su PC»**: toca **«Más información» → «Ejecutar de todas formas»**.
+
+La primera vez **busca solo los Tomcat** de la PC:
+
+- los **instalados como servicio** con el instalador `.exe` de Apache (aparecen en `services.msc`, por ejemplo `Tomcat9`), estén donde estén (`C:\servidores`, `Program Files`…);
+- los **portables** (el `.zip` descomprimido) en `C:\servidores`, el Escritorio, Descargas, Documentos, `C:\` y `Program Files`.
+
+Si falta alguno: botón **⋯** → «Agregar carpeta de Tomcat…» (la carpeta que tiene `bin`, `conf` y `lib`). Desde ese mismo botón se busca de nuevo o se quita uno de la lista (no se borra nada).
+
+Cómo se maneja cada uno:
+
+| | Tomcat instalado como servicio | Tomcat portable (.zip) |
+|---|---|---|
+| Iniciar / detener | Inicia y detiene el **servicio de Windows** | Usa `catalina.bat` sin abrir ventanas negras; la salida queda en `logs\tomcat-control.log` |
+| Java | El que eligió el instalador de Tomcat | `JAVA_HOME` si alcanza; si no, busca el JDK más nuevo que sirva (registro de Windows, `Program Files\Java`, Adoptium, Microsoft, Zulu, Corretto…) |
+| «Iniciar al encender la PC» | Pone el servicio en **Automático** / **Manual** | Lo inicia al entrar a Windows |
+| Permisos | Windows pide permiso de administrador (UAC) para iniciarlo o detenerlo. Para no tener que darlo cada vez: **⋯ → «Permitir sin pedir permiso de administrador»** (lo pide una sola vez; tu usuario puede iniciar, detener y desplegar apps, pero **no** cambiar ni borrar el servicio) | No hace falta |
+
+Todo lo demás es igual que en Linux: aplicaciones WAR (arrastrar, reemplazar, eliminar a la **papelera de reciclaje**), apps de Tomcat 9 en Tomcat 10/11, registros, bandeja junto al reloj y la terminal (`tomcat-control.exe`, en la carpeta del programa).
+
+Comandos que solo existen en Windows:
+
+```bat
+tomcat-control buscar              :: busca Tomcat en la PC y los agrega a la lista
+tomcat-control agregar CARPETA     :: agrega uno a mano
+tomcat-control quitar ID           :: lo saca de la lista (no borra nada)
+tomcat-control 9.0.122 permitir    :: el servicio, sin pedir permiso de administrador cada vez
+```
+
+Para probarlo en otra PC, paso a paso: [docs/PROBAR-EN-WINDOWS.md](docs/PROBAR-EN-WINDOWS.md).
+
+Si algo falla sin explicación, la app deja el detalle en `%APPDATA%\Tomcat Control\error.log` (o `datos\error.log` en la portable): adjúntalo al [reportar un problema](https://github.com/Mbejutactico/tomcat-gui-linux/issues).
 
 ### Uso
 
@@ -224,6 +264,12 @@ bash install.sh /path/to/tomcat      # or point it to a specific install
 Run `install.sh` again with another path to register more versions.
 
 You can also download `tomcat-control-….tar.gz` from [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest). Every release is built by GitHub Actions from `master` and ships SHA-256 hashes plus a signed attestation (`gh attestation verify tomcat-control-*.tar.gz --repo Mbejutactico/tomcat-gui-linux`).
+
+### Windows 10 and 11
+
+Download `TomcatControl-X.Y.Z-Setup.exe` (per-user installer, no admin rights needed) or `TomcatControl-X.Y.Z-portable.zip` (unzip and run `TomcatControl.exe`; settings stay in the `datos` folder next to it) from [Releases](https://github.com/Mbejutactico/tomcat-gui-linux/releases/latest). It isn't code-signed, so SmartScreen may warn: "More info" → "Run anyway".
+
+On first launch it finds Tomcat **services** installed with Apache's `.exe` installer (wherever they are) and **portable** Tomcats (unzipped) in `C:\servidores`, Desktop, Downloads, Documents, `C:\` and `Program Files`; the **⋯** button adds a folder by hand, searches again or removes one from the list. Services are started and stopped through the Windows Service Control Manager (a UAC prompt each time, or once with **⋯ → «Permitir sin pedir permiso de administrador»**, which lets your user start/stop the service and write to its folder, but never reconfigure or delete it). Portable ones run `catalina.bat` hidden, with `JAVA_HOME` or the newest suitable JDK found on the PC. Removed apps go to the **Recycle Bin**. Extra CLI commands: `buscar`, `agregar FOLDER`, `quitar ID`, `ID permitir`.
 
 ### Usage
 

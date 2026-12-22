@@ -2,6 +2,8 @@
 # Dos entornos, como los usa la gente: Python con PySide6 de pip (venv, como hace install.sh cuando la
 # distro no lo trae) y Python del sistema con los paquetes de la distro (Arch, como CachyOS).
 # Y Tomcat 9 y 11 oficiales de Apache, de verdad: desplegar, convertir apps viejas, reemplazar y eliminar.
+# Y Windows 10 y 11 (Server 2022 y 2025): Tomcat 9 como servicio en C:\servidores y Tomcat 11 portable en el
+# Escritorio, con JDK 17; se arman el instalador y el portable, se prueban y quedan para descargar.
 name: CI
 
 on:
@@ -41,8 +43,8 @@ jobs:
 
       - name: Sintaxis y errores comunes (Python)
         run: |
-          python -m py_compile tomcat_control.py tests/*.py
-          python -m pyflakes tomcat_control.py tests/*.py
+          python -m py_compile tomcat_control.py tests/*.py windows/build.py
+          python -m pyflakes tomcat_control.py tests/*.py windows/build.py
 
       - name: Scripts de shell (bash -n y shellcheck)
         run: |
@@ -59,6 +61,11 @@ jobs:
 
       - name: Pruebas de funciones (pytest)
         run: python -m pytest -v tests/
+
+      - name: Ventana de Windows, simulada (pytest)
+        env:
+          TOMCAT_CONTROL_TEST_WINDOWS: "1"
+        run: python -m pytest -v tests/test_windows_gui.py
 
       - name: Arranque sin pantalla
         run: tests/smoke.sh python tomcat_control.py
@@ -79,6 +86,11 @@ jobs:
 
       - name: Pruebas de funciones (pytest)
         run: python -m pytest -v tests/
+
+      - name: Ventana de Windows, simulada (pytest)
+        env:
+          TOMCAT_CONTROL_TEST_WINDOWS: "1"
+        run: python -m pytest -v tests/test_windows_gui.py
 
       - name: Arranque sin pantalla
         run: tests/smoke.sh python tomcat_control.py
@@ -126,3 +138,66 @@ jobs:
           java -version
           tests/integration-tomcat.sh "apache-tomcat-$VERSION" apache-tomcat-9.0.122/lib/servlet-api.jar \
             "$PWD/jakartaee-migration-1.0.12-shaded.jar"
+
+  windows:
+    name: Windows ${{ matrix.nombre }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            nombre: "10 (Server 2022)"
+          - os: windows-2025
+            nombre: "11 (Server 2025)"
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dependencias
+        run: python -m pip install --disable-pip-version-check -q PySide6-Essentials psutil pytest pyflakes pyinstaller
+
+      - name: Sintaxis y errores comunes (Python)
+        run: python -m pyflakes tomcat_control.py tests windows
+
+      - name: Pruebas (pytest, en Windows de verdad)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v tests/
+
+      - name: Tomcat 9 (servicio) y 11 (portable) de verdad, con el .py
+        run: python tests/integration_windows.py --si-soy-una-maquina-de-prueba
+
+      - name: Armar el instalador y el portable
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python windows/build.py
+
+      - name: Tomcat 9 (servicio) y 11 (portable) de verdad, con el .exe armado
+        run: python tests/integration_windows.py --si-soy-una-maquina-de-prueba --exe dist\TomcatControl\tomcat-control.exe
+
+      - name: Instalador, ventana y portable
+        run: python tests/smoke_windows.py dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TomcatControl-windows-${{ matrix.os }}
+          path: |
+            dist/*-Setup.exe
+            dist/*-portable.zip
+          if-no-files-found: error
+          retention-days: 14
