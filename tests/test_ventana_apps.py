@@ -7,6 +7,8 @@ import time
 import pytest
 
 import tomcat_control as tc
+
+pytestmark = pytest.mark.skipif(tc.WINDOWS, reason="Linux (systemd); Windows se prueba en test_windows*.py")
 from conftest import jar_bytes
 
 pytest.importorskip("PySide6.QtWidgets")

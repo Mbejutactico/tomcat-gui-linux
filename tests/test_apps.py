@@ -57,6 +57,11 @@ def tomcat(tmp_path, monkeypatch):
     return crear
 
 
+def u(p):
+    """Ruta con / (en Windows las rutas usan \\)."""
+    return p.replace(os.sep, "/")
+
+
 def en_papelera(tmp_path):
     files = tmp_path / "data" / "Trash" / "files"
     return sorted(os.listdir(files)) if files.exists() else []
@@ -80,14 +85,14 @@ def test_carpetas_personalizadas(tomcat, tmp_path):
     inst = tomcat(server_xml=xml)
     hc = tc.host_config(inst)
     assert hc["app_base"] == os.path.join(inst["dir"], "apps")
-    assert hc["legacy_base"] == "/srv/viejas"
+    assert u(hc["legacy_base"]) == "/srv/viejas"
     assert hc["config_base"] == os.path.join(inst["dir"], "conf", "Motor", "dev")
     assert hc["auto_deploy"] is False
 
 
 def test_carpetas_sin_server_xml(tmp_path):
     hc = tc.host_config({"id": "x", "dir": str(tmp_path / "no")})
-    assert hc["app_base"].endswith("/no/webapps") and hc["legacy_base"].endswith("/no/webapps-javaee")
+    assert u(hc["app_base"]).endswith("/no/webapps") and u(hc["legacy_base"]).endswith("/no/webapps-javaee")
 
 
 @pytest.mark.parametrize("version,major,legado", [("9.0.122", 9, False), ("10.1.63", 10, True), ("11.0.30", 11, True)])
@@ -224,7 +229,7 @@ def test_desplegar_con_nombre(tomcat, tmp_path):
     inst = tomcat()
     war = make_war(tmp_path / "demo-1.0-SNAPSHOT.war", {"index.html": b"x"})
     ok, dest, info = tc.deploy(inst, war, name="ROOT")
-    assert ok and dest.endswith("/webapps/ROOT.war") and info["path"] == "/"
+    assert ok and u(dest).endswith("/webapps/ROOT.war") and info["path"] == "/"
     ok, msg, _ = tc.deploy(inst, war, name="../fuera")
     assert not ok and "nombre" in msg
 
@@ -284,7 +289,7 @@ def test_nueva_reemplaza_a_una_vieja(tomcat, tmp_path):
     inst = tomcat("11.0.30")
     assert tc.deploy(inst, make_war(tmp_path / "a.war", {"a": b"1"}), name="app", legacy=True)[0]
     ok, dest, _ = tc.deploy(inst, make_war(tmp_path / "b.war", {"a": b"2"}), name="app", replace=True)
-    assert ok and dest.endswith("/webapps/app.war")
+    assert ok and u(dest).endswith("/webapps/app.war")
     assert not os.path.exists(os.path.join(inst["dir"], "webapps-javaee", "app.war"))  # si no, la reconvertiría
 
 
@@ -300,6 +305,7 @@ def test_desplegar_el_mismo_archivo(tomcat):
     assert not ok and "otra carpeta" in msg and os.path.exists(dest)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="en Windows chmod no quita el permiso de una carpeta")
 def test_desplegar_sin_permiso(tomcat, tmp_path):
     inst = tomcat()
     w = os.path.join(inst["dir"], "webapps")
@@ -346,8 +352,8 @@ def test_eliminar_vieja_quita_primero_el_original(tomcat, tmp_path, monkeypatch)
     real = tc.trash
     monkeypatch.setattr(tc, "trash", lambda p: (orden.append(p), real(p)))
     tc.undeploy(inst, "vieja", running=True)
-    assert orden[0].endswith("webapps-javaee/vieja.war")           # si no, Tomcat la vuelve a convertir
-    assert orden[1].endswith("webapps/vieja.war")
+    assert u(orden[0]).endswith("webapps-javaee/vieja.war")           # si no, Tomcat la vuelve a convertir
+    assert u(orden[1]).endswith("webapps/vieja.war")
 
 
 def test_eliminar_carpeta_hecha_a_mano_con_tomcat_encendido(tomcat, tmp_path):
@@ -367,6 +373,7 @@ def test_eliminar_con_descriptor(tomcat, tmp_path):
 
 
 # ------------------------------------------------------------ papelera
+@pytest.mark.skipif(sys.platform == "win32", reason="papelera de Linux (freedesktop)")
 def test_papelera_xdg(tmp_path, monkeypatch):
     monkeypatch.setenv("TOMCAT_CONTROL_TRASH", "xdg")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
@@ -411,7 +418,7 @@ def test_herramienta_con_otro_nombre(tomcat, tmp_path):
     inst = tomcat("11.0.30")
     jar = make_war(tmp_path / "descargado.jar", {tc.TOOL_CLASS: b"x"})
     ok, dest = tc.install_migration_tool(inst, jar)
-    assert ok and dest.endswith("/lib/jakartaee-migration-shaded.jar") and tc.migration_tool(inst) == dest
+    assert ok and u(dest).endswith("/lib/jakartaee-migration-shaded.jar") and tc.migration_tool(inst) == dest
 
 
 def test_crear_webapps_javaee(tomcat):

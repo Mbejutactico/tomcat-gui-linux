@@ -12,6 +12,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import tomcat_control as tc                                # noqa: E402
 
+# Para probar en Linux la ventana tal como se ve en Windows (el resto de Windows se simula en cada prueba):
+#   TOMCAT_CONTROL_TEST_WINDOWS=1 python -m pytest tests/test_windows_gui.py
+if os.environ.get("TOMCAT_CONTROL_TEST_WINDOWS") == "1":
+    tc.WINDOWS = True
+
 
 def jar_bytes(files):
     buf = io.BytesIO()
