@@ -2733,6 +2733,7 @@ def gui():
                 self.settings = QSettings(os.path.join(data_dir(), "ajustes.ini"), QSettings.IniFormat)
             else:
                 self.settings = QSettings("tomcat-control", "tomcat-control")
+            self.settings.setValue("version", APP_VERSION)          # la última versión que se abrió
             self.setWindowTitle(APP_NAME)
             self.setWindowIcon(app_icon())
             if WINDOWS and not os.path.exists(CONF):
