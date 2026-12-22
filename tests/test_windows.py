@@ -698,3 +698,19 @@ def test_programa_para_volver_a_ejecutarse(monkeypatch, tmp_path):
     monkeypatch.setattr(tc, "FROZEN", False)
     exe, args = tc.self_command()
     assert args == [os.path.abspath(tc.__file__)]
+
+
+def test_permiso_con_la_cuenta_abreviada(monkeypatch):
+    # Windows escribe el Administrador integrado (…-500) como «LA»: no hay que agregarlo otra vez
+    sid = "S-1-5-21-1-2-3-500"
+    monkeypatch.setattr(tc, "service_ace", lambda s: "(A;;CCLCRPWPLORC;;;LA)")
+    ya = SDDL.replace("S:(AU", "(A;;CCLCRPWPLORC;;;LA)S:(AU")
+    assert tc.grant_sddl(ya, sid) == ya
+    assert tc.grant_sddl(SDDL, sid) == ya
+
+
+@solo_windows
+def test_w_permiso_como_lo_escribe_windows():
+    assert tc.service_ace(SID) == f"(A;;CCLCRPWPLORC;;;{SID})"
+    dominio = tc.current_sid().rsplit("-", 1)[0]                 # el de esta PC
+    assert tc.service_ace(dominio + "-500") == "(A;;CCLCRPWPLORC;;;LA)"

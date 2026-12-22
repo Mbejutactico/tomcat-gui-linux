@@ -312,9 +312,12 @@ def main():
         code, out = tcc(id9, "permitir", timeout=900)
         sid = tc.current_sid()
         sd = subprocess.run(["sc", "sdshow", SERVICIO], capture_output=True, text=True, errors="replace").stdout
-        check(code == 0 and f"(A;;{tc.SERVICE_ACE};;;{sid})" in sd, "da permiso sobre el servicio a este usuario",
+        ace = tc.service_ace(sid or "S-x")                  # el Administrador integrado aparece como «LA»
+        print(f"    permiso esperado: {ace}")
+        check(code == 0 and ace in sd, "da permiso sobre el servicio a este usuario",
               f"{out} | {sd.strip()}")
-        m = re.search(rf"\(A;;([A-Z]+);;;{re.escape(sid or 'S-x')}\)", sd)
+        trustee = ace.rsplit(";", 1)[1].rstrip(")")
+        m = re.search(rf"\(A;;([A-Z]+);;;{re.escape(trustee)}\)", sd)
         check(m and not {"DC", "WD", "WO", "SD"} & {m.group(1)[i:i + 2] for i in range(0, len(m.group(1)), 2)},
               "sin permiso para cambiar ni borrar el servicio", sd.strip())
         acl = subprocess.run(["icacls", d9], capture_output=True, text=True, errors="replace").stdout
@@ -323,7 +326,7 @@ def main():
               "y para escribir en su carpeta", acl[-600:])
         code, out = tcc(id9, "permitir", timeout=900)
         sd2 = subprocess.run(["sc", "sdshow", SERVICIO], capture_output=True, text=True, errors="replace").stdout
-        check(code == 0 and sd2.count(f";;;{sid})") == 1, "permitir dos veces no lo duplica", sd2.strip())
+        check(code == 0 and sd2.count(ace) == 1, "permitir dos veces no lo duplica", sd2.strip())
 
         paso("Registros")
         code, out = tcc(id11, "logs")

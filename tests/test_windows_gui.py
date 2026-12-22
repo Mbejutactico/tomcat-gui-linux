@@ -169,9 +169,15 @@ def test_detener_y_reiniciar(win, monkeypatch):
     win.poll()
     win.on_main()
     assert esperar(win, lambda: not win.bg_busy) and win.pending["9.0.99"][0] == "stop"
+    # Mientras reinicia, Tomcat está detenido un momento. (Si ya estuviera activo, la revisión automática
+    # de la ventana daría el reinicio por terminado y quitaría la espera: también estaría bien.)
+    win.estados["9.0.99"] = {"state": "stopped", "pid": None, "port": 8081}
     win.do(win.current(), "restart")
     assert esperar(win, lambda: not win.bg_busy) and win.pending["9.0.99"][0] == "start"
     assert hechos == ["stop", "restart"]
+    win.estados["9.0.99"] = {"state": "active", "pid": 5, "port": 8081}
+    win.poll()
+    assert "9.0.99" not in win.pending and ("notify", "Tomcat 9.0.99 iniciado", "http://localhost:8081") in win.msgs
 
 
 def test_sugiere_permitir_despues_del_aviso(win, monkeypatch):

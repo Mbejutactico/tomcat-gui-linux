@@ -1005,10 +1005,47 @@ def run_as_admin(args, wait=180):
         k32.CloseHandle(sei.hProcess)
 
 
+def service_ace(sid):
+    """El permiso para ese usuario tal como lo escribe Windows. Windows abrevia algunas cuentas (el
+    Administrador integrado, S-1-5-21-…-500, queda «LA»), así que se compara con lo que él devuelve."""
+    ace = f"(A;;{SERVICE_ACE};;;{sid})"
+    if not WINDOWS:
+        return ace
+    try:
+        import ctypes
+        from ctypes import wintypes
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32")
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        to_sd = adv.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        to_sd.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                          ctypes.POINTER(wintypes.ULONG)]
+        to_sd.restype = wintypes.BOOL
+        to_text = adv.ConvertSecurityDescriptorToStringSecurityDescriptorW
+        to_text.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                            ctypes.POINTER(wintypes.ULONG)]
+        to_text.restype = wintypes.BOOL
+        sd = ctypes.c_void_p()
+        if not to_sd("D:" + ace, 1, ctypes.byref(sd), None):
+            return ace
+        try:
+            out = ctypes.c_void_p()
+            if not to_text(sd, 1, 0x4, ctypes.byref(out), None):      # DACL_SECURITY_INFORMATION
+                return ace
+            text = ctypes.wstring_at(out.value)
+            k32.LocalFree(out)
+        finally:
+            k32.LocalFree(sd)
+        m = re.search(r"\(A;;[A-Z]+;;;[^)]+\)", text)
+        return m.group(0) if m else ace
+    except (AttributeError, OSError, ValueError):
+        return ace
+
+
 def grant_sddl(sddl, sid):
     """Agrega a los permisos del servicio (SDDL) que ese usuario pueda iniciarlo, detenerlo y consultarlo.
     Nunca le da permiso de cambiar el servicio. None si el texto no tiene la forma esperada."""
-    ace = f"(A;;{SERVICE_ACE};;;{sid})"
+    ace = service_ace(sid)
     if ace in sddl:
         return sddl
     depth, dacl, sacl = 0, -1, len(sddl)
